@@ -98,6 +98,12 @@ def collect_photos() -> str:
 @mcp.tool()
 def list_boards(account_id: str) -> list[dict]:
     """Boards of a connected account."""
+    from .pipeline import account
+    acc = account(load_config(), account_id)
+    if acc.get("composio_account"):
+        from . import composio_publisher as cp
+        return [{"id": b.get("id"), "name": b.get("name"), "pins": b.get("pin_count")}
+                for b in cp._items(cp._run(acc, "PINTEREST_LIST_BOARDS", {"page_size": 250}))]
     return [{"id": b["id"], "name": b["name"], "pins": b.get("pin_count")}
             for b in pinterest.Client(account_id).boards()]
 
@@ -105,6 +111,11 @@ def list_boards(account_id: str) -> list[dict]:
 @mcp.tool()
 def create_board(account_id: str, name: str, description: str = "") -> dict:
     """Create a board on a connected account."""
+    from .pipeline import account
+    acc = account(load_config(), account_id)
+    if acc.get("composio_account"):
+        from . import composio_publisher as cp
+        return cp._run(acc, "PINTEREST_CREATE_BOARD", {"name": name, "description": description})
     return pinterest.Client(account_id).create_board(name, description)
 
 

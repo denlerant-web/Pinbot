@@ -95,7 +95,14 @@ def _fallback_generic(caption: str, account: dict) -> PinText:
 _SKIP = ("сохран", "внешност", "референс", "1в1", "1 в 1", "черты лица", "не меняя", "keep", "reference",
          "снято на", "canon", "iphone", "sony", "камер", "объектив", "lens", "mm", "f/", "shot on", "вспышк",
          "зерно", "детализац", "фильтр", "разрешени", "8k", "4k", "сходств",
-         "identity", "same face", "загруж")
+         "identity", "same face", "загруж", "соотношени", "сторон", "формат", "ratio", "вертикальн",
+         "горизонтальн", "качеств", "quality", "resolution", "ультрареалист", "фотореалист", "hdr", "пропорци")
+
+
+def _technical(clause: str) -> bool:
+    c = clause.lower().strip()
+    return (len(c) < 8 or any(k in c for k in _SKIP) or bool(re.search(r"\d+\s*[:x×/]\s*\d+", c))
+            or sum(ch.isdigit() for ch in c) > 2)
 _H_TITLE = ["Нейрофото: {look} — повторите со своим лицом", "{look} — нейрофото по вашему фото",
             "Нейрофотосессия: {look}", "Такое фото можно сделать со своим лицом: {look}",
             "AI фото: {look}"]
@@ -126,7 +133,9 @@ def hook_text(prompt: str, account: dict) -> PinText:
     look = look_phrase(prompt) or "стильный портрет"
     if not re.search(r"[а-яё]", look.lower()):  # English prompt: keep the pin text Russian
         look = random.choice(["стильный образ", "атмосферный портрет", "эффектное фото", "образ как с обложки"])
-    first = re.split(r"[.,;:!?]", look)[0].strip()
+    clauses = [c.strip() for c in re.split(r"[.,;!?\n]|:(?!\d)", (prompt or "") + ". " + look) if c.strip()]
+    clauses = [c for c in clauses if re.search(r"[а-яё]", c.lower())]
+    first = next((c for c in clauses if not _technical(c)), "стильный портрет")
     if len(first) > 58:
         words = first[:58].rsplit(" ", 1)[0].split()
         # don't end on a dangling adjective or preposition ("на открытой террасе уютного")
