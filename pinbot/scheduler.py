@@ -48,7 +48,7 @@ def build() -> BackgroundScheduler:
 
     s.add_job(_stats, IntervalTrigger(hours=1), id="stats",
               next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=3))
-    s.add_job(_tick, IntervalTrigger(minutes=5, jitter=90), id="tick", max_instances=1, coalesce=True)
+    s.add_job(_tick, IntervalTrigger(minutes=2, jitter=30), id="tick", max_instances=1, coalesce=True)
     for acc in cfg["accounts"]:
         for i, hhmm in enumerate(acc.get("schedule", [])):
             h, m = map(int, hhmm.split(":"))
