@@ -49,24 +49,46 @@ def fetch_prompt(http: httpx.Client, post: str, caption: str) -> str:
         return ""
 
 
-def collect(channels: list[str], limit_per_channel: int = 20) -> int:
-    """Download new photos; returns how many were added."""
+def _page(http: httpx.Client, ch: str, before: int | None) -> tuple[list[dict], int | None]:
+    """Photos on one page of the channel, and the oldest post id on that page."""
+    url = f"https://t.me/s/{ch}" + (f"?before={before}" if before else "")
+    html = http.get(url).text
+    ids = [int(m) for m in re.findall(r'data-post="[^"/]+/(\d+)"', html)]
+    return parse_channel_page(html), (min(ids) if ids else None)
+
+
+def collect(channels: list[str], max_pages: int = 60) -> int:
+    """Download new photos. Walks back through the channel history (t.me/s/<ch>?before=<id>)
+    until it reaches posts it already has, or max_pages pages (about 20 posts each)."""
     folder = DATA / "photos"
     folder.mkdir(exist_ok=True)
     added = 0
     with httpx.Client(headers=UA, timeout=30, follow_redirects=True) as http, db.conn() as c:
         for ch in channels:
-            html = http.get(f"https://t.me/s/{ch}").text
-            for p in parse_channel_page(html)[-limit_per_channel:]:
-                if c.execute("SELECT 1 FROM photos WHERE post_id=?", (p["post_id"],)).fetchone():
-                    continue
-                img = http.get(p["url"])
-                if img.status_code != 200:
-                    continue
-                prompt = fetch_prompt(http, p["post_id"].split("#")[0], p["caption"])
-                path = folder / (p["post_id"].replace("/", "_").replace("#", "_") + ".jpg")
-                path.write_bytes(img.content)
-                c.execute("INSERT INTO photos(channel,post_id,url,caption,path,fetched_at,prompt) VALUES(?,?,?,?,?,?,?)",
-                          (ch, p["post_id"], p["url"], p["caption"], str(path), time.time(), prompt))
-                added += 1
+            before, seen_old = None, 0
+            for _ in range(max_pages):
+                items, oldest = _page(http, ch, before)
+                if oldest is None:
+                    break
+                for p in items:
+                    if c.execute("SELECT 1 FROM photos WHERE post_id=?", (p["post_id"],)).fetchone():
+                        seen_old += 1
+                        continue
+                    img = http.get(p["url"])
+                    if img.status_code != 200:
+                        continue
+                    prompt = fetch_prompt(http, p["post_id"].split("#")[0], p["caption"])
+                    path = folder / (p["post_id"].replace("/", "_").replace("#", "_") + ".jpg")
+                    path.write_bytes(img.content)
+                    c.execute("INSERT INTO photos(channel,post_id,url,caption,path,fetched_at,prompt) "
+                              "VALUES(?,?,?,?,?,?,?)",
+                              (ch, p["post_id"], p["url"], p["caption"], str(path), time.time(), prompt))
+                    c.commit()
+                    added += 1
+                    time.sleep(0.3)
+                done_back = db.get_state(f"backfilled:{ch}") == "1"
+                if (done_back and seen_old) or oldest <= 1:
+                    break
+                before = oldest
+            db.set_state(f"backfilled:{ch}", "1")
     return added
