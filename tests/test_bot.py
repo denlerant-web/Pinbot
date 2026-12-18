@@ -15,9 +15,10 @@ def test_bot_owner_lock_and_commands(monkeypatch):
     db.set_state("tg_owner", "")
     msg = lambda chat, text: {"message": {"chat": {"id": chat, "type": "private"}, "text": text}}
     tg.handle(msg(5, "/start wrong")); tg.handle(msg(5, tg.B_PAUSE))
-    assert sent == [] and db.get_state("paused") != "1"  # strangers are ignored
+    assert len(sent) == 1 and "устарел" in sent[0][1]["text"]  # wrong code: told the link is stale
+    assert db.get_state("paused") != "1"  # and cannot control anything
     tg.handle(msg(7, "/start abc123")); assert tg.owner() == "7"
-    tg.handle(msg(5, "/start abc123")); assert tg.owner() == "7"  # cannot be claimed twice
+    n = len(sent); tg.handle(msg(5, "/start abc123")); assert tg.owner() == "7" and len(sent) == n  # claimed once, strangers ignored
     tg.handle(msg(7, tg.B_PAUSE)); assert db.get_state("paused") == "1"
     tg.handle(msg(7, tg.B_RESUME)); assert db.get_state("paused") == "0"
     tg.handle(msg(7, tg.B_LIMIT)); tg.handle(msg(7, "42"))
