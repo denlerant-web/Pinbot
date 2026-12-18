@@ -43,7 +43,7 @@ def resolve(acc: dict) -> tuple[str, str]:
 
 
 def _run(acc: dict, slug: str, args: dict) -> Any:
-    if env("COMPOSIO_API_KEY").startswith("ck_"):  # Composio Connect consumer key
+    if env("COMPOSIO_API_KEY").strip().startswith("ck_"):  # Composio Connect consumer key
         from .composio_connect import execute
         return execute(slug, args)
     ca_id, user_id = resolve(acc)

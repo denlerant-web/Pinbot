@@ -50,7 +50,15 @@ def status() -> dict:
         t = db.get_tokens(a)
         accs.append({"id": a, "publisher": "pinterest_api", "connected": bool(t),
                      "username": t["username"] if t else None})
-    return {"dry_run": dry_run(), "paused": db.get_state("paused") == "1",
+    from .settings import ROOT
+    try:
+        head = (ROOT / ".git/HEAD").read_text().strip()
+        version = (ROOT / ".git" / head[5:]).read_text().strip()[:7] if head.startswith("ref:") else head[:7]
+    except OSError:
+        version = "?"
+    key = env("COMPOSIO_API_KEY").strip()
+    return {"version": version, "composio_key": (key[:3] + "…") if key else "missing",
+            "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 
 
