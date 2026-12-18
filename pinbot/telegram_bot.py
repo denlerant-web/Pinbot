@@ -107,6 +107,10 @@ def stats_text() -> str:
         names = {"prompt": "Промпт на фото", "hook": "«Нейрофото»", **{k: f"«{v[1]}»" for k, v in HOOKS.items()}}
         lines += ["", "A/B-тест:"] + [f"  {names.get(v['name'], v['name'])}: {v['pins']} пинов, "
                                        f"{v['outbound']} переходов, CTR {v['ctr']}%" for v in ab]
+    fm = stats.by("format", 7)
+    if len(fm) > 1:
+        lines += ["", "Формат:"] + [f"  {v['name']}: {v['pins']} пинов, {v['outbound']} переходов, CTR {v['ctr']}%"
+                                    for v in fm]
     upd = db.get_state("stats_updated")
     if upd:
         lines += ["", f"Статистика Pinterest обновлена: {upd}"]

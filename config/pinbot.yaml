@@ -20,6 +20,7 @@ accounts:
     hashtags: 3
     # A/B-тест оформления: prompt = промпт на картинке, hook = «Нейрофото» + призыв, промпт не пишется.
     # Числа — доли. hook: 0 = выключено.
+    format_test: {"9:16": 1, "2:3": 1}  # A/B test of the pin format, Denis asked 2026-12-18
     ab_test: {prompt: 4, h1: 1, h2: 1, h3: 1, h4: 1}  # half the pins: old style, half: 4 AI-photo headlines
     # Тематические доски: пин попадает в первую доску, чьё слово есть в промпте; иначе — в board выше.
     boards:

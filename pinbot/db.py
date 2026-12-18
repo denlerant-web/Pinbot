@@ -24,7 +24,7 @@ def conn() -> sqlite3.Connection:
     if "prompt" not in cols:
         c.execute("ALTER TABLE photos ADD COLUMN prompt TEXT DEFAULT ''")
     pcols = {r[1] for r in c.execute("PRAGMA table_info(posts)")}
-    for col in ("variant", "board"):
+    for col in ("variant", "board", "format"):
         if col not in pcols:
             c.execute(f"ALTER TABLE posts ADD COLUMN {col} TEXT DEFAULT ''")
     # Pins that were created but failed the old board check are real pins: count them as posted.

@@ -93,6 +93,15 @@ def choose_board(acc: dict, prompt: str) -> str:
     return acc["board"]
 
 
+FORMATS = {"9:16": [1000, 1778], "2:3": [1000, 1500]}
+
+
+def _weighted(weights: dict) -> str:
+    import random
+    items = [(k, w) for k, w in weights.items() if w]
+    return random.choices([k for k, _ in items], weights=[w for _, w in items])[0] if items else ""
+
+
 def choose_variant(acc: dict) -> str:
     ab = acc.get("ab_test") or {}
     if not ab:
@@ -118,11 +127,13 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
         avoid = [r["title"] for r in c.execute("SELECT title FROM posts ORDER BY id DESC LIMIT 30")]
     prompt = photo["prompt"] or ""
     variant = variant or choose_variant(acc)
+    fmt = _weighted(acc.get("format_test") or {}) or "9:16"
+    ocfg = {**cfg.get("overlay", {}), **({"canvas": FORMATS[fmt]} if fmt in FORMATS else {})}
     board = choose_board(acc, prompt)
     t = texts.hook_text(prompt, acc) if variant != "prompt" else texts.generate(prompt or photo["caption"], acc, avoid)
-    jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, cfg.get("overlay", {}), body=prompt,
+    jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, ocfg, body=prompt,
                           variant=variant)
-    result = {"account": account_id, "photo": photo["post_id"], "title": t.title, "variant": variant,
+    result = {"account": account_id, "photo": photo["post_id"], "title": t.title, "variant": variant, "format": fmt,
               "board": board, "description": t.description, "overlay": t.overlay}
     status, pin_id, error = "preview", None, None
     if dry:
@@ -154,8 +165,8 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
             result["error"] = error
     with db.conn() as c:
         c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"
-                  "error,created_at,variant,board) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  "error,created_at,variant,board,format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                   (account_id, photo["id"], status, t.title, t.description, t.overlay, pin_id, error, time.time(),
-                   variant, board))
+                   variant, board, fmt))
     result["status"] = status
     return result

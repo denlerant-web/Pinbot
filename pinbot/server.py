@@ -190,6 +190,7 @@ def _dashboard_html() -> str:
                 f"{body or '<tr><td colspan=5>пока пусто</td></tr>'}</table>")
     ab_html = group_table(stats.by("variant"), "вариант")
     boards_html = group_table(stats.by("board"), "доска")
+    format_html = group_table(stats.by("format"), "формат")
     pins = "".join(
         f"<li><span class=t>{r['time'][5:]}</span> <a href='{r['url']}'>{html.escape(r['title'] or 'пин')}</a>"
         f"<div class=m>👁 {r['impressions']} · 📌 {r['saves']} · 🔗 {r['outbound']}</div></li>"
@@ -218,6 +219,7 @@ ul{{padding:0;margin:0}}li{{list-style:none;background:#fff;border-radius:12px;p
 <a class=btn href="export.csv">⬇️ Выгрузить всё в Excel (CSV)</a>
 <h3>A/B-тест оформления (14 дней)</h3>{ab_html}
 <div class=k style="margin-top:4px">CTR — доля показов, после которых нажали «Перейти».</div>
+<h3>A/B-тест формата: 9:16 или 2:3 (14 дней)</h3>{format_html}
 <h3>По доскам (14 дней)</h3>{boards_html}
 <h3>По дням</h3><table><tr><th>день</th><th>пинов</th><th>показов</th><th>сохр.</th><th>переходов</th></tr>{trs or '<tr><td colspan=5>пока пусто</td></tr>'}</table>
 {('<h3>Ошибки за час</h3><ul>' + err_html + '</ul>') if err_html else ''}

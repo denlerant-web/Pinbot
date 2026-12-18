@@ -66,6 +66,7 @@ def rows(days: int | None = None) -> list[dict]:
         since = time.time() - days * 86400 if days else 0
         res = c.execute("""SELECT p.created_at, p.account_id, p.pin_id, p.title, ph.post_id,
                 COALESCE(NULLIF(p.variant,''),'prompt') variant, COALESCE(NULLIF(p.board,''),'') board,
+                COALESCE(NULLIF(p.format,''),'9:16') format,
                 COALESCE(m.impressions,0) impressions, COALESCE(m.saves,0) saves,
                 COALESCE(m.clicks,0) clicks, COALESCE(m.outbound,0) outbound
             FROM posts p LEFT JOIN photos ph ON ph.id=p.photo_id LEFT JOIN metrics m ON m.pin_id=p.pin_id
@@ -92,7 +93,7 @@ def daily(days: int = 14) -> list[dict]:
 
 def csv_text() -> str:
     buf = io.StringIO()
-    cols = ["time", "account_id", "variant", "board", "title", "url", "impressions", "saves", "clicks",
+    cols = ["time", "account_id", "variant", "format", "board", "title", "url", "impressions", "saves", "clicks",
             "outbound", "post_id"]
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore", delimiter=";")
     w.writeheader()
@@ -101,7 +102,7 @@ def csv_text() -> str:
 
 
 def by(field: str, days: int = 14) -> list[dict]:
-    """Totals grouped by `variant` or `board`, with click-through to the link (outbound / impressions)."""
+    """Totals grouped by `variant`, `format` or `board`, with click-through to the link (outbound / impressions)."""
     agg: dict[str, dict] = {}
     for r in rows(days):
         key = r[field] or "—"
