@@ -123,6 +123,48 @@ def set_paused(paused: bool) -> str:
     return "Пауза включена" if paused else "Постинг возобновлён"
 
 
+def _dashboard_html() -> str:
+    import datetime as dt
+    import html
+    import zoneinfo
+    from .pipeline import daily_limit
+    cfg = load_config()
+    tz = zoneinfo.ZoneInfo(cfg.get("timezone", "UTC"))
+    start = dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    with db.conn() as c:
+        rows = c.execute("SELECT p.*, ph.post_id FROM posts p LEFT JOIN photos ph ON ph.id=p.photo_id "
+                         "WHERE p.status IN ('posted','error') ORDER BY p.id DESC LIMIT 40").fetchall()
+        total_photos = c.execute("SELECT COUNT(*) FROM photos WHERE prompt!=''").fetchone()[0]
+        cards = []
+        for acc in cfg["accounts"]:
+            posted = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' AND created_at>=?",
+                               (acc["id"], start)).fetchone()[0]
+            errors = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='error' AND created_at>=?",
+                               (acc["id"], dt.datetime.now(tz).timestamp() - 3600)).fetchone()[0]
+            used = c.execute("SELECT COUNT(DISTINCT photo_id) FROM posts WHERE account_id=? AND status='posted'",
+                             (acc["id"],)).fetchone()[0]
+            cards.append(f"<div class=card><b>{html.escape(acc['id'])}</b><br>Сегодня: <b>{posted}</b> из "
+                         f"{daily_limit(acc)} · ошибок за час: {errors}<br>Фото в запасе: {max(0, total_photos - used)}</div>")
+    mode = "публикация включена" if not dry_run() else "тестовый режим"
+    if db.get_state("paused") == "1":
+        mode = "на паузе"
+    items = []
+    for r in rows:
+        t = dt.datetime.fromtimestamp(r["created_at"], tz).strftime("%d.%m %H:%M")
+        if r["status"] == "posted":
+            link = f'<a href="https://www.pinterest.com/pin/{html.escape(str(r["pin_id"]))}/">{html.escape(r["title"] or "пин")}</a>'
+            items.append(f"<li><span class=t>{t}</span> ✅ {link}</li>")
+        else:
+            items.append(f"<li><span class=t>{t}</span> ❌ {html.escape((r['error'] or '')[:160])}</li>")
+    return f"""<!doctype html><html lang=ru><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content=30>
+<title>Pinbot</title><style>body{{font:15px -apple-system,system-ui,sans-serif;margin:16px;color:#222}}
+.card{{background:#f4f4f6;border-radius:12px;padding:12px;margin:8px 0}}li{{margin:8px 0;list-style:none}}
+ul{{padding:0}}.t{{color:#888;font-size:13px;margin-right:6px}}a{{color:#c00}}</style></head><body>
+<h2>Pinbot</h2><div>Режим: <b>{mode}</b> · обновляется каждые 30 секунд</div>{''.join(cards)}
+<h3>Последние пины</h3><ul>{''.join(items) or '<li>Пока пусто</li>'}</ul></body></html>"""
+
+
 @mcp.custom_route("/img/{name}", methods=["GET"])
 async def image(request: Request):
     """Finished pin images, so Make/Pinterest can download them by URL."""
@@ -160,6 +202,12 @@ async def oauth_callback(request: Request):
     except Exception:
         name = "?"
     return HTMLResponse(f"<h2>Готово: {acc} подключён (Pinterest: {name}). Окно можно закрыть.</h2>")
+
+
+@mcp.custom_route("/" + SECRET + "/dashboard", methods=["GET"])
+async def dashboard(request: Request):
+    """Live status page for Denis (the secret is part of the address)."""
+    return HTMLResponse(_dashboard_html())
 
 
 def main() -> None:
