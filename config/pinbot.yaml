@@ -11,7 +11,7 @@ overlay:                            # по образцу Дениса
   canvas: [1000, 1778]              # 9:16, как в образце
 accounts:
   - id: alice_neuro                 # @alice_neuro, подключён в Composio
-    composio_account: pinterest_boist-laura   # имя или id (ca_...) подключения в Composio
+    composio_account: ca_B_FfPzJRgMdf   # подключение Pinterest в проекте Composio (Hobby)
     board: "AI промпты для фото"    # GUESS: название новой доски, создаётся автоматически
     board_description: "Готовые промпты для нейрофото: копируйте и пробуйте"
     link: "https://t.me/soulneuro_ai?start=s_pinal"

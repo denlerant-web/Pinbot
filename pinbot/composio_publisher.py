@@ -72,6 +72,7 @@ def _run(acc: dict, slug: str, args: dict) -> Any:
         try:
             data = _run_project(acc, slug, args)
             db.set_state("composio_route", "project")
+            db.set_state("composio_project_error", "")
             return data
         except Exception as e:
             if not connect_key():
