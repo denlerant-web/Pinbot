@@ -92,5 +92,6 @@ def create_pin(acc: dict, image_url: str, t) -> str:
 
 def connect_link(account_id: str) -> str:
     """Pinterest login link for one account, through Composio's managed OAuth."""
-    req = client().connected_accounts.link(f"pinbot-{account_id}", env("COMPOSIO_PINTEREST_AUTH_CONFIG"))
+    # Creates a Composio-managed Pinterest auth config in the project if there is none yet.
+    req = client().toolkits.authorize(user_id=f"pinbot-{account_id}", toolkit="pinterest")
     return req.redirect_url
