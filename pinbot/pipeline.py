@@ -84,7 +84,25 @@ def _pick_photo(c, account_id: str, need_prompt: bool = False):
         ORDER BY uses ASC, RANDOM() LIMIT 1""", (not need_prompt, account_id)).fetchone()
 
 
-def run_once(account_id: str, force_dry: bool | None = None) -> dict:
+def choose_board(acc: dict, prompt: str) -> str:
+    """Topic boards: the first board whose keywords occur in the prompt, else the main board."""
+    low = (prompt or "").lower()
+    for b in acc.get("boards", []):
+        if any(k.lower() in low for k in b.get("keywords", [])):
+            return b["name"]
+    return acc["board"]
+
+
+def choose_variant(acc: dict) -> str:
+    ab = acc.get("ab_test") or {}
+    if not ab:
+        return "prompt"
+    names, weights = zip(*ab.items())
+    import random
+    return random.choices(names, weights=weights)[0]
+
+
+def run_once(account_id: str, force_dry: bool | None = None, variant: str | None = None) -> dict:
     cfg = load_config()
     acc = account(cfg, account_id)
     dry = dry_run() if force_dry is None else (force_dry or dry_run())
@@ -99,10 +117,13 @@ def run_once(account_id: str, force_dry: bool | None = None) -> dict:
             return {"account": account_id, "status": "no_new_photos"}
         avoid = [r["title"] for r in c.execute("SELECT title FROM posts ORDER BY id DESC LIMIT 30")]
     prompt = photo["prompt"] or ""
-    t = texts.generate(prompt or photo["caption"], acc, avoid)
-    jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, cfg.get("overlay", {}), body=prompt)
-    result = {"account": account_id, "photo": photo["post_id"], "title": t.title,
-              "description": t.description, "overlay": t.overlay}
+    variant = variant or choose_variant(acc)
+    board = choose_board(acc, prompt)
+    t = texts.hook_text(prompt, acc) if variant == "hook" else texts.generate(prompt or photo["caption"], acc, avoid)
+    jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, cfg.get("overlay", {}), body=prompt,
+                          variant=variant)
+    result = {"account": account_id, "photo": photo["post_id"], "title": t.title, "variant": variant,
+              "board": board, "description": t.description, "overlay": t.overlay}
     status, pin_id, error = "preview", None, None
     if dry:
         out = DATA / "preview"
@@ -116,7 +137,10 @@ def run_once(account_id: str, force_dry: bool | None = None) -> dict:
         try:
             if acc.get("composio_account"):  # Composio managed OAuth (recommended)
                 from . import composio_publisher
-                pin_id = composio_publisher.create_pin(acc, save_public(jpeg), t)
+                pin_id = composio_publisher.create_pin(
+                    {**acc, "board": board, "board_description": next(
+                        (b.get("description", "") for b in acc.get("boards", []) if b["name"] == board),
+                        acc.get("board_description", ""))}, save_public(jpeg), t)
             elif acc.get("make_webhook"):  # publish through Make's own Pinterest app (no developer keys)
                 pin_id = publish_via_make(acc, account_id, photo["id"], jpeg, t)
             else:
@@ -130,7 +154,8 @@ def run_once(account_id: str, force_dry: bool | None = None) -> dict:
             result["error"] = error
     with db.conn() as c:
         c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"
-                  "error,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                  (account_id, photo["id"], status, t.title, t.description, t.overlay, pin_id, error, time.time()))
+                  "error,created_at,variant,board) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (account_id, photo["id"], status, t.title, t.description, t.overlay, pin_id, error, time.time(),
+                   variant, board))
     result["status"] = status
     return result

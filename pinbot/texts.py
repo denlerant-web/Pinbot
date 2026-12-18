@@ -1,5 +1,6 @@
 """Unique pin texts per account, so accounts never publish identical text (anti-spam)."""
 import random
+import re
 
 from pydantic import BaseModel, Field
 
@@ -88,3 +89,59 @@ def _fallback_generic(caption: str, account: dict) -> PinText:
     return PinText(title=f'{head}: {account.get("board", "")}'[:90],
                    description=(body + random.choice(_END[lang]))[:800],
                    overlay=head, alt_text=(caption or account.get("board", ""))[:200])
+
+
+# ---- "hook" variant: no prompt on the image; the description sells the result and the button.
+_SKIP = ("сохран", "внешност", "референс", "1в1", "1 в 1", "черты лица", "не меняя", "keep", "reference",
+         "снято на", "canon", "iphone", "sony", "камер", "объектив", "lens", "mm", "f/", "shot on", "вспышк",
+         "зерно", "детализац", "фильтр", "разрешени", "8k", "4k", "сходств",
+         "identity", "same face", "загруж")
+_H_TITLE = ["Нейрофото: {look} — повторите со своим лицом", "{look} — нейрофото по вашему фото",
+            "Нейрофотосессия: {look}", "Такое фото можно сделать со своим лицом: {look}",
+            "AI фото: {look}"]
+_H_CTA = ["Промпт и генерация по вашему фото — по кнопке «Перейти» 👉",
+          "Хотите такое же фото со своим лицом? Нажмите «Перейти» — промпт и генерация там 👉",
+          "Повторить со своим лицом можно в Telegram-боте: кнопка «Перейти» 👉",
+          "Сделайте такое нейрофото по своему селфи — жмите «Перейти» 👉"]
+_H_INTRO = ["Это нейрофото: снимок создан нейросетью.", "Это не фотосессия, а нейрофото.",
+            "Нейрофото — фото сделано нейросетью по селфи."]
+
+
+def look_phrase(prompt: str, limit: int = 140) -> str:
+    """1–2 short sentences about the look, without technical "keep the face" instructions."""
+    parts = re.split(r"(?<=[.!?])\s+|\n+", prompt or "")
+    good = [p.strip(" .•-—") for p in parts if p.strip() and not any(k in p.lower() for k in _SKIP)
+            and not p.strip().lower().startswith(("фото 3:4", "формат", "aspect", "--"))]
+    out = ""
+    for g in good:
+        if len(out) + len(g) + 2 > limit:
+            break
+        out = (out + ". " + g) if out else g
+    if not out and good:
+        out = good[0][:limit - 1].rsplit(" ", 1)[0] + "…"
+    return out
+
+
+def hook_text(prompt: str, account: dict) -> PinText:
+    look = look_phrase(prompt) or "стильный портрет"
+    if not re.search(r"[а-яё]", look.lower()):  # English prompt: keep the pin text Russian
+        look = random.choice(["стильный образ", "атмосферный портрет", "эффектное фото", "образ как с обложки"])
+    first = re.split(r"[.,;:!?]", look)[0].strip()
+    if len(first) > 58:
+        words = first[:58].rsplit(" ", 1)[0].split()
+        # don't end on a dangling adjective or preposition ("на открытой террасе уютного")
+        while len(words) > 2 and (re.search(r"(ого|его|ой|ый|ий|ая|ое|ые|ых|их|ую|юю)$", words[-1])
+                                  or words[-1] in ("на", "в", "во", "с", "со", "у", "и", "к", "по", "из", "за")):
+            words.pop()
+        first = " ".join(words)
+    first = first.rstrip(" -—,") or "стильный портрет"
+    tpl = random.choice(_H_TITLE)
+    short = first[0].upper() + first[1:] if tpl.startswith("{look}") else first[0].lower() + first[1:]
+    title = tpl.format(look=short)
+    keys = ", ".join(random.sample(_KEYWORDS, 5))
+    keys = keys[0].upper() + keys[1:] + "."
+    tags = " ".join(random.sample(["#нейрофото", "#aiфото", "#нейрофотосессия"], 2))
+    desc = (f"{look[0].upper() + look[1:]}.\n\n{random.choice(_H_INTRO)} {random.choice(_H_CTA)}"
+            f"\n\n{keys}\n{tags}")
+    return PinText(title=title[:100], description=desc[:800], overlay="Нейрофото",
+                   alt_text=("Нейрофото: " + look)[:200])

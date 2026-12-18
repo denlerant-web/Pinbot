@@ -133,7 +133,26 @@ def render_caption(img: Image.Image, text: str, cfg: dict) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
 
-def render(image_bytes: bytes, text: str, cfg: dict, body: str = "") -> bytes:
+def render_hook(img: Image.Image, title: str, line: str, cfg: dict) -> Image.Image:
+    """Variant B: serif title and one short call-to-action line, no prompt text."""
+    w, h = img.size
+    img = _shade_bottom(img, 0.68, cfg.get("shade_strength", 175))
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    color = _rgba(cfg.get("color", "#FFFFFF"))
+    lf = _font(cfg.get("body_font", "fonts/Inter.ttf"), max(14, int(w * 0.036)), 500)
+    y_line = h - int(h * 0.075)
+    d.text((w // 2, y_line), line, font=lf, anchor="md", fill=color)
+    tf = _font(cfg.get("title_font", "fonts/PlayfairDisplay.ttf"), int(w * 0.135), 400)
+    d.text((w // 2, y_line - int(h * 0.035)), title, font=tf, anchor="md", fill=color)
+    alpha = layer.getchannel("A")
+    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    shadow.putalpha(alpha.filter(ImageFilter.GaussianBlur(max(2, w // 300))).point(lambda a: int(a * 0.75)))
+    out = Image.alpha_composite(img.convert("RGBA"), shadow)
+    return Image.alpha_composite(out, layer).convert("RGB")
+
+
+def render(image_bytes: bytes, text: str, cfg: dict, body: str = "", variant: str = "prompt") -> bytes:
     cw, ch = cfg.get("canvas", [1000, 1778])
     src = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
     # Crop to the canvas aspect without stretching. Scale down large photos; scale small ones up
@@ -143,7 +162,10 @@ def render(image_bytes: bytes, text: str, cfg: dict, body: str = "") -> bytes:
     w = round(min(src.width, src.height * cw / ch) * scale)
     h = round(w * ch / cw)
     img = ImageOps.fit(src, (w, h), Image.LANCZOS)
-    if cfg.get("style") == "prompt" and body:
+    if variant == "hook":
+        img = render_hook(img, cfg.get("hook_title", "Нейрофото"),
+                          cfg.get("hook_line", "Повтори со своим лицом · кнопка «Перейти»"), cfg)
+    elif cfg.get("style") == "prompt" and body:
         img = render_prompt(img, cfg.get("title", "Prompt"), body, cfg)
     elif text:
         img = render_caption(img, text, cfg)

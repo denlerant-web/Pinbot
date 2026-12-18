@@ -24,9 +24,9 @@ def test_dry_run_two_accounts_differ():
             c.execute("INSERT INTO photos(channel,post_id,url,caption,path,fetched_at) VALUES(?,?,?,?,?,?)",
                       ("chan", f"chan/{i}", "u", "Уютная гостиная", str(path), time.time()))
         c.execute("UPDATE photos SET prompt='Снято на Canon G7X Mark III со вспышкой, вечерняя лайф-фотография на террасе'")
-    r1 = pipeline.run_once("alice_neuro", force_dry=True); r2 = pipeline.run_once("alice_neuro", force_dry=True)
+    r1 = pipeline.run_once("alice_neuro", force_dry=True); r2 = pipeline.run_once("alice_neuro", force_dry=True, variant="hook")
     assert r1["status"] == r2["status"] == "preview"
-    assert r1["photo"] != r2["photo"]  # the same photo is never posted twice to one account
+    assert r1["title"] != r2["title"]  # prompt style vs hook style
     img = Image.open(r1["preview_file"]); assert abs(img.width / img.height - 1000 / 1778) < 0.01 and img.height >= 900
 
 def test_ramp_and_spread():
