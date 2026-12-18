@@ -1,0 +1,132 @@
+"""One full posting step for an account: pick photo -> texts -> overlay -> publish (or preview)."""
+import datetime as dt
+import time
+from pathlib import Path
+
+from . import db, overlay, texts
+from .pinterest import Client
+from .settings import DATA, dry_run, load_config
+from .telegram_source import collect
+from .settings import env
+
+PUBLIC = DATA / "public"
+
+
+def save_public(jpeg: bytes) -> str:
+    """Store the image under an unguessable URL (a temporary link for Pinterest to download)."""
+    import secrets
+    PUBLIC.mkdir(exist_ok=True)
+    name = f"{secrets.token_urlsafe(16)}.jpg"
+    (PUBLIC / name).write_bytes(jpeg)
+    return f'{env("PUBLIC_BASE_URL").rstrip("/")}/img/{name}'
+
+
+def publish_via_make(acc: dict, account_id: str, photo_id: int, jpeg: bytes, t) -> str:
+    """Save the image under an unguessable public URL and hand the pin to a Make scenario."""
+    import httpx
+    image_url = save_public(jpeg)
+    r = httpx.post(acc["make_webhook"], timeout=60, json={
+        "account": account_id, "board": acc["board"], "title": t.title, "description": t.description,
+        "link": acc.get("link", ""), "alt_text": t.alt_text, "image_url": image_url})
+    r.raise_for_status()
+    return r.text.strip()[:100] or "sent-to-make"
+
+
+def account(cfg: dict, account_id: str) -> dict:
+    for a in cfg["accounts"]:
+        if a["id"] == account_id:
+            return a
+    raise KeyError(f"Нет аккаунта {account_id} в config.yaml")
+
+
+def collect_all(cfg: dict | None = None) -> int:
+    cfg = cfg or load_config()
+    return collect([s["channel"] for s in cfg.get("sources", [])])
+
+
+def _posts_today(c, account_id: str) -> int:
+    start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
+    return c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status IN ('posted','preview') "
+                     "AND created_at>=?", (account_id, start)).fetchone()[0]
+
+
+def daily_limit(acc: dict) -> int:
+    """max_per_day, reached gradually: ramp.start pins on day 1, +ramp.step every day."""
+    target = acc.get("max_per_day", 3)
+    ramp = acc.get("ramp")
+    if not ramp:
+        return target
+    first = db.get_state(f"first_day:{acc['id']}")
+    if not first:
+        first = dt.date.today().isoformat()
+        db.set_state(f"first_day:{acc['id']}", first)
+    days = (dt.date.today() - dt.date.fromisoformat(first)).days
+    return min(target, ramp.get("start", 15) + days * ramp.get("step", 15))
+
+
+def is_due(acc: dict, now: dt.datetime) -> bool:
+    """Spread the daily limit evenly over the active hours (window: ["08:00", "23:30"])."""
+    a, b = [dt.datetime.combine(now.date(), dt.time.fromisoformat(x), now.tzinfo) for x in acc["window"]]
+    if not a <= now <= b:
+        return False
+    with db.conn() as c:
+        done = _posts_today(c, acc["id"])
+    return done < daily_limit(acc) * (now - a) / (b - a) + 1
+
+
+def _pick_photo(c, account_id: str, need_prompt: bool = False):
+    # Prefer photos that no account used yet, so the same image does not appear everywhere at once.
+    return c.execute("""
+        SELECT p.*, (SELECT COUNT(*) FROM posts x WHERE x.photo_id=p.id) AS uses FROM photos p
+        WHERE (p.prompt != '' OR ?) AND p.id NOT IN (SELECT photo_id FROM posts WHERE account_id=?)
+        ORDER BY uses ASC, RANDOM() LIMIT 1""", (not need_prompt, account_id)).fetchone()
+
+
+def run_once(account_id: str, force_dry: bool | None = None) -> dict:
+    cfg = load_config()
+    acc = account(cfg, account_id)
+    dry = dry_run() if force_dry is None else (force_dry or dry_run())
+    if db.get_state("paused") == "1" and force_dry is None:
+        return {"account": account_id, "status": "paused"}
+    with db.conn() as c:
+        if force_dry is None and _posts_today(c, account_id) >= daily_limit(acc):
+            return {"account": account_id, "status": "daily_limit"}
+        style = cfg.get("overlay", {}).get("style")
+        photo = _pick_photo(c, account_id, need_prompt=style == "prompt")
+        if not photo:
+            return {"account": account_id, "status": "no_new_photos"}
+        avoid = [r["title"] for r in c.execute("SELECT title FROM posts ORDER BY id DESC LIMIT 30")]
+    prompt = photo["prompt"] or ""
+    t = texts.generate(prompt or photo["caption"], acc, avoid)
+    jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, cfg.get("overlay", {}), body=prompt)
+    result = {"account": account_id, "photo": photo["post_id"], "title": t.title,
+              "description": t.description, "overlay": t.overlay}
+    status, pin_id, error = "preview", None, None
+    if dry:
+        out = DATA / "preview"
+        out.mkdir(exist_ok=True)
+        path = out / f"{account_id}_{photo['id']}.jpg"
+        path.write_bytes(jpeg)
+        result["preview_file"] = str(path)
+    else:
+        try:
+            if acc.get("composio_account"):  # Composio managed OAuth (recommended)
+                from . import composio_publisher
+                pin_id = composio_publisher.create_pin(acc, save_public(jpeg), t)
+            elif acc.get("make_webhook"):  # publish through Make's own Pinterest app (no developer keys)
+                pin_id = publish_via_make(acc, account_id, photo["id"], jpeg, t)
+            else:
+                cl = Client(account_id)
+                board = cl.board_id(acc["board"], acc.get("board_description", ""))
+                pin_id = cl.create_pin(board, jpeg, t.title, t.description, acc.get("link", ""), t.alt_text).get("id")
+            status = "posted"
+            result["pin_id"] = pin_id
+        except Exception as e:  # keep the error in the log, the scheduler continues
+            status, error = "error", str(e)[:500]
+            result["error"] = error
+    with db.conn() as c:
+        c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"
+                  "error,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                  (account_id, photo["id"], status, t.title, t.description, t.overlay, pin_id, error, time.time()))
+    result["status"] = status
+    return result

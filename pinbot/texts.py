@@ -1,0 +1,59 @@
+"""Unique pin texts per account, so accounts never publish identical text (anti-spam)."""
+import random
+
+from pydantic import BaseModel, Field
+
+from .settings import env
+
+MODEL = env("PINBOT_MODEL", "claude-opus-5-5")  # set claude-haiku-5-5 to make it ~40x cheaper
+
+
+class PinText(BaseModel):
+    title: str = Field(description="Pin title, max 90 characters")
+    description: str = Field(description="Pin description, 200-450 characters, ends with hashtags if asked")
+    overlay: str = Field(description="Short text drawn on the image, max 45 characters")
+    alt_text: str = Field(description="What is in the photo, for accessibility, max 200 characters")
+
+
+PROMPT = """Write Pinterest pin texts for one photo.
+Source text for the photo (usually the AI image-generation prompt that made this photo; may be empty): {caption}
+The pin shares this prompt so people can make a similar photo. Title and description should make people want to save it and try the prompt.
+Account language: {language}. Tone: {tone}. Hashtags at the end of the description: {hashtags}.
+Board: {board}.
+Make the wording clearly different from these texts already used on other accounts or earlier pins:
+{avoid}
+Do not copy the caption word for word. No prices, no promises you cannot know are true, no links."""
+
+
+def generate(photo_caption: str, account: dict, avoid: list[str]) -> PinText:
+    if not env("ANTHROPIC_API_KEY"):
+        return _fallback(photo_caption, account)
+    import anthropic
+    client = anthropic.Anthropic()
+    resp = client.messages.parse(
+        model=MODEL, max_tokens=2000, output_config={"effort": "low"},
+        messages=[{"role": "user", "content": PROMPT.format(
+            caption=photo_caption or "(none)", language=account.get("language", "ru"),
+            tone=account.get("tone", "neutral"), hashtags=account.get("hashtags", 0),
+            board=account.get("board", ""), avoid="\n".join(f"- {a}" for a in avoid[-15:]) or "(none)")}],
+        output_format=PinText,
+    )
+    if resp.stop_reason == "refusal" or resp.parsed_output is None:
+        return _fallback(photo_caption, account)
+    return resp.parsed_output
+
+
+# Used when no API key is set: random combinations so texts still differ between accounts.
+_OPEN = {"ru": ["Идея на заметку", "Сохраните себе", "Вдохновение дня", "Смотрите, как красиво", "Попробуйте так"],
+         "en": ["Save this idea", "Daily inspiration", "Worth a look", "Try this", "Love this look"]}
+_END = {"ru": ["Сохраняйте, чтобы не потерять.", "Больше идей на доске.", "Какая деталь нравится вам?"],
+        "en": ["Save it for later.", "More ideas on the board.", "Which detail do you like most?"]}
+
+
+def _fallback(caption: str, account: dict) -> PinText:
+    lang = "ru" if account.get("language", "ru") == "ru" else "en"
+    head = random.choice(_OPEN[lang])
+    body = (caption[:300] + " ") if caption else ""
+    return PinText(title=f'{head}: {account.get("board", "")}'[:90],
+                   description=(body + random.choice(_END[lang]))[:800],
+                   overlay=head, alt_text=(caption or account.get("board", ""))[:200])

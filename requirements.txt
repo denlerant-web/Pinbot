@@ -1,0 +1,10 @@
+mcp>=2.3,<3
+anthropic>=2.22
+pillow>=13
+httpx>=0.28
+apscheduler>=3.11,<4
+pyyaml>=6
+beautifulsoup4>=4.12
+uvicorn>=0.30
+pydantic>=2
+composio>=0.37
