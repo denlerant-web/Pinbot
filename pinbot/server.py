@@ -58,6 +58,7 @@ def status() -> dict:
         version = "?"
     key = env("COMPOSIO_API_KEY").strip()
     return {"version": version, "composio_key": (key[:3] + "…") if key else "missing",
+            "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 

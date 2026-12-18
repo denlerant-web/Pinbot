@@ -6,6 +6,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from . import db
 from .pipeline import collect_all, run_once
 from .settings import load_config
 
@@ -40,8 +41,10 @@ def build() -> BackgroundScheduler:
         try:
             from . import stats
             log.info("stats refreshed for %s pins", stats.refresh())
-        except Exception:
+            db.set_state("stats_error", "")
+        except Exception as e:
             log.exception("stats refresh failed")
+            db.set_state("stats_error", str(e)[:300])
 
     s.add_job(_stats, IntervalTrigger(hours=1), id="stats",
               next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=3))
