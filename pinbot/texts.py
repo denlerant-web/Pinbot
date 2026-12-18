@@ -50,7 +50,27 @@ _END = {"ru": ["Сохраняйте, чтобы не потерять.", "Бо�
         "en": ["Save it for later.", "More ideas on the board.", "Which detail do you like most?"]}
 
 
+_P_TITLE = ["Промпт для нейрофото", "Готовый промпт для AI-фото", "Промпт: повторите это фото",
+            "Нейрофото по промпту", "Сохраните промпт для фото", "Промпт для фотосессии в нейросети"]
+_P_INTRO = ["Готовый промпт для нейрофото 👇", "Промпт, чтобы сделать такое же фото 📸",
+            "Копируйте промпт и пробуйте ✨", "Такое фото можно сделать по этому промпту 👇"]
+_P_END = ["Сохраните, чтобы не потерять.", "Больше промптов — по ссылке.", "Пробуйте со своим фото."]
+_TAGS = ["#нейрофото", "#промпт", "#aiфото", "#нейросеть", "#промптыдляфото", "#aiart", "#фотосессия"]
+
+
 def _fallback(caption: str, account: dict) -> PinText:
+    if account.get("prompt_texts", True) and caption:
+        tags = " ".join(random.sample(_TAGS, min(account.get("hashtags", 0), len(_TAGS))))
+        head = random.choice(_P_INTRO)
+        tail = random.choice(_P_END) + (" " + tags if tags else "")
+        room = 800 - len(head) - len(tail) - 4
+        body = caption if len(caption) <= room else caption[:room - 1].rsplit(" ", 1)[0] + "…"
+        return PinText(title=random.choice(_P_TITLE), description=f"{head}\n{body}\n{tail}",
+                       overlay="Prompt", alt_text=("Нейрофото: " + caption)[:200])
+    return _fallback_generic(caption, account)
+
+
+def _fallback_generic(caption: str, account: dict) -> PinText:
     lang = "ru" if account.get("language", "ru") == "ru" else "en"
     head = random.choice(_OPEN[lang])
     body = (caption[:300] + " ") if caption else ""

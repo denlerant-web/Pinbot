@@ -41,10 +41,16 @@ def status() -> dict:
             "FROM posts ORDER BY id DESC LIMIT 15")]
         photos = c.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
     accs = []
-    for a in _accounts():
+    for acc in load_config()["accounts"]:
+        a = acc["id"]
+        if acc.get("composio_account"):
+            accs.append({"id": a, "publisher": "composio", "composio_account": acc["composio_account"],
+                         "check": "call check_pinterest"})
+            continue
         t = db.get_tokens(a)
-        accs.append({"id": a, "connected": bool(t), "username": t["username"] if t else None})
-    return {"dry_run": dry_run(), "api": api_base(), "paused": db.get_state("paused") == "1",
+        accs.append({"id": a, "publisher": "pinterest_api", "connected": bool(t),
+                     "username": t["username"] if t else None})
+    return {"dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 
 
@@ -57,6 +63,18 @@ def connect_link(account_id: str) -> str:
         from . import composio_publisher
         return composio_publisher.connect_link(account_id)
     return f'{env("PUBLIC_BASE_URL").rstrip("/")}/oauth/start?account={account_id}&key={SECRET}'
+
+
+@mcp.tool()
+def check_pinterest(account_id: str) -> dict:
+    """Read-only check of an account's Composio connection: connection id and its boards."""
+    from . import composio_publisher as cp
+    from .pipeline import account
+    acc = account(load_config(), account_id)
+    ca_id, user_id = cp.resolve(acc)
+    boards = cp._items(cp._run(acc, "PINTEREST_LIST_BOARDS", {"page_size": 250}))
+    return {"connected_account_id": ca_id, "user_id": user_id,
+            "boards": [b.get("name") for b in boards], "target_board": acc["board"]}
 
 
 @mcp.tool()
