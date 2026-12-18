@@ -29,7 +29,12 @@ def test_bot_owner_lock_and_commands(monkeypatch):
     assert db.get_state("ab_hook") in ("0", "1") and ("h1" in ab) == (db.get_state("ab_hook") == "1")
     db.set_state("accounts_extra", json.dumps([{"id": "second", "composio_account": "pinbot-second", "max_per_day": 15}]))
     accs = {a["id"]: a for a in load_config()["accounts"]}
-    assert accs["second"]["link"] == acc["link"] and accs["second"]["max_per_day"] == 15
+    assert accs["second"]["max_per_day"] == 15 and accs["second"]["composio_account"] == "pinbot-second"
+    from pinbot import pipeline
+    with db.conn() as c:
+        c.execute("INSERT INTO photos(channel,post_id,url,caption,path,fetched_at,prompt) VALUES('other','o/1','u','c','p',0,'x')")
+        assert pipeline._pick_photo(c, "second", channels=["nochan"]) is None
+        assert pipeline._pick_photo(c, "second", channels=["other"])["post_id"] == "o/1"
     monkeypatch.setenv("TG_CLAIM_CODE", "new")
     assert tg.owner() == ""  # a new claim code resets the owner
     for k in ("limit:" + acc["id"], "ab_hook", "accounts_extra", "paused"):

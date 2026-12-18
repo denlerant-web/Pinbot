@@ -60,7 +60,9 @@ def _apply_bot_settings(cfg: dict) -> None:
     for extra in json.loads(db.get_state("accounts_extra") or "[]"):
         if extra["id"] not in [a["id"] for a in cfg["accounts"]]:
             acc = {k: v for k, v in base.items() if k not in ("ramp", "limit_override")}
-            cfg["accounts"].append({**acc, **extra})
+            cfg["accounts"].append({**acc, **(cfg.get("new_account") or {}), **extra})
+    for acc in cfg.get("accounts", []):
+        acc.update((cfg.get("account_overrides") or {}).get(acc["id"], {}))
     ab = db.get_state("ab_hook")
     for acc in cfg.get("accounts", []):
         lim = db.get_state(f"limit:{acc['id']}")

@@ -84,8 +84,10 @@ def stats_text() -> str:
             done = _posts_today(c, a["id"])
             errs = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='error' AND created_at>=?",
                              (a["id"], start)).fetchone()[0]
-            left = c.execute("SELECT COUNT(*) FROM photos WHERE prompt!='' AND id NOT IN (SELECT photo_id FROM "
-                             "posts WHERE account_id=? AND status='posted')", (a["id"],)).fetchone()[0]
+            chans = a.get("sources") or [ch for (ch,) in c.execute("SELECT DISTINCT channel FROM photos")]
+            left = c.execute(f"SELECT COUNT(*) FROM photos WHERE channel IN ({','.join('?' * len(chans))}) AND id NOT IN "
+                             "(SELECT photo_id FROM posts WHERE account_id=? AND status='posted')",
+                             (*chans, a["id"])).fetchone()[0] if chans else 0
             last = c.execute("SELECT created_at FROM posts WHERE account_id=? AND status='posted' "
                              "ORDER BY id DESC LIMIT 1", (a["id"],)).fetchone()
             when = ""
@@ -165,9 +167,10 @@ def _finish_add(name: str, chat: str) -> None:
     if name not in [a["id"] for a in extra]:
         extra.append({"id": name, "composio_account": f"pinbot-{name}", "max_per_day": 15})
         db.set_state("accounts_extra", json.dumps(extra))
+    acc = next((a for a in _accounts() if a["id"] == name), {})
     send(f"✅ Аккаунт {name} подключён ({ca}). Он будет публиковать 15 пинов в день: новый аккаунт лучше "
-         f"разгонять постепенно. Изменить: «{B_LIMIT}» → «{name} 30». Доски, ссылка и оформление те же, что у "
-         f"основного аккаунта.", chat)
+         f"разгонять постепенно. Изменить: «{B_LIMIT}» → «{name} 30».\n"
+         f"Фото из: {', '.join('@' + ch for ch in acc.get('sources', []))}\nСсылка в пинах: {acc.get('link')}", chat)
 
 
 def _toggle_ab(chat: str) -> None:

@@ -41,7 +41,10 @@ def account(cfg: dict, account_id: str) -> dict:
 
 def collect_all(cfg: dict | None = None) -> int:
     cfg = cfg or load_config()
-    return collect([s["channel"] for s in cfg.get("sources", [])])
+    chans = [s["channel"] for s in cfg.get("sources", [])]
+    for a in cfg.get("accounts", []):
+        chans += [ch for ch in a.get("sources", []) if ch not in chans]
+    return collect(chans)
 
 
 def _posts_today(c, account_id: str) -> int:
@@ -76,8 +79,15 @@ def is_due(acc: dict, now: dt.datetime) -> bool:
     return done < daily_limit(acc) * (now - a) / (b - a) + 1
 
 
-def _pick_photo(c, account_id: str, need_prompt: bool = False):
+def _pick_photo(c, account_id: str, need_prompt: bool = False, channels: list | None = None):
     # Prefer photos that no account used yet, so the same image does not appear everywhere at once.
+    if channels:  # this account takes photos only from its own channels
+        marks = ",".join("?" * len(channels))
+        return c.execute(f"""
+        SELECT p.*, (SELECT COUNT(*) FROM posts x WHERE x.photo_id=p.id AND x.status='posted') AS uses FROM photos p
+        WHERE p.channel IN ({marks}) AND (p.prompt != '' OR ?)
+          AND p.id NOT IN (SELECT photo_id FROM posts WHERE account_id=? AND status='posted')
+        ORDER BY uses ASC, RANDOM() LIMIT 1""", (*channels, not need_prompt, account_id)).fetchone()
     return c.execute("""
         SELECT p.*, (SELECT COUNT(*) FROM posts x WHERE x.photo_id=p.id AND x.status='posted') AS uses FROM photos p
         WHERE (p.prompt != '' OR ?) AND p.id NOT IN (SELECT photo_id FROM posts WHERE account_id=? AND status='posted')
@@ -121,12 +131,16 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
         if force_dry is None and _posts_today(c, account_id) >= daily_limit(acc):
             return {"account": account_id, "status": "daily_limit"}
         style = cfg.get("overlay", {}).get("style")
-        photo = _pick_photo(c, account_id, need_prompt=style == "prompt")
+        variant = variant or choose_variant(acc)
+        chans = acc.get("sources")
+        photo = _pick_photo(c, account_id, need_prompt=style == "prompt" and variant == "prompt", channels=chans)
+        if not photo and variant == "prompt":  # no prompt for the rest of the photos: use an "AI photo" headline
+            variant = next((v for v in (acc.get("ab_test") or {}) if v != "prompt"), "h1")
+            photo = _pick_photo(c, account_id, channels=chans)
         if not photo:
             return {"account": account_id, "status": "no_new_photos"}
         avoid = [r["title"] for r in c.execute("SELECT title FROM posts ORDER BY id DESC LIMIT 30")]
     prompt = photo["prompt"] or ""
-    variant = variant or choose_variant(acc)
     fmt = _weighted(acc.get("format_test") or {}) or "9:16"
     ocfg = {**cfg.get("overlay", {}), **({"canvas": FORMATS[fmt]} if fmt in FORMATS else {})}
     board = choose_board(acc, prompt)

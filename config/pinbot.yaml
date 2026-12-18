@@ -3,6 +3,7 @@ live: true                          # false = только превью, true = 
 timezone: Europe/Moscow
 sources:
   - channel: alisseneuro            # фото из постов, промпт из первого комментария
+  - channel: soul_neuro             # для второго аккаунта (ссылка s_adelpin)
 overlay:                            # по образцу Дениса
   style: prompt                     # крупный заголовок + текст промпта снизу
   title: Prompt
@@ -20,6 +21,7 @@ accounts:
     hashtags: 3
     # A/B-тест оформления: prompt = промпт на картинке, hook = «Нейрофото» + призыв, промпт не пишется.
     # Числа — доли. hook: 0 = выключено.
+    sources: [alisseneuro]
     format_test: {"9:16": 1, "2:3": 1}  # A/B test of the pin format, Denis asked 2026-12-18
     ab_test: {prompt: 4, h1: 1, h2: 1, h3: 1, h4: 1}  # half the pins: old style, half: 4 AI-photo headlines
     # Тематические доски: пин попадает в первую доску, чьё слово есть в промпте; иначе — в board выше.
@@ -47,3 +49,9 @@ accounts:
         keywords: [fashion, глянц, vogue, журнал, editorial, подиум, кутюр]
     max_per_day: 100
     window: ["08:00", "23:59"]      # пины равномерно распределяются по этому времени
+
+# Accounts added in the Telegram bot take everything from the first account, then these values.
+new_account:
+  link: "https://t.me/soulneuro_ai?start=s_adelpin"
+  sources: [soul_neuro]
+  max_per_day: 15
