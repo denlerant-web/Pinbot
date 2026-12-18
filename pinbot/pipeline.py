@@ -79,8 +79,8 @@ def is_due(acc: dict, now: dt.datetime) -> bool:
 def _pick_photo(c, account_id: str, need_prompt: bool = False):
     # Prefer photos that no account used yet, so the same image does not appear everywhere at once.
     return c.execute("""
-        SELECT p.*, (SELECT COUNT(*) FROM posts x WHERE x.photo_id=p.id) AS uses FROM photos p
-        WHERE (p.prompt != '' OR ?) AND p.id NOT IN (SELECT photo_id FROM posts WHERE account_id=?)
+        SELECT p.*, (SELECT COUNT(*) FROM posts x WHERE x.photo_id=p.id AND x.status='posted') AS uses FROM photos p
+        WHERE (p.prompt != '' OR ?) AND p.id NOT IN (SELECT photo_id FROM posts WHERE account_id=? AND status='posted')
         ORDER BY uses ASC, RANDOM() LIMIT 1""", (not need_prompt, account_id)).fetchone()
 
 
