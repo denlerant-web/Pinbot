@@ -32,6 +32,17 @@ def _accounts() -> list[str]:
     return [a["id"] for a in load_config()["accounts"]]
 
 
+def _repin_status() -> dict:
+    from . import repins
+    with db.conn() as c:
+        repins._table(c)
+        pool = c.execute("SELECT COUNT(*) FROM repin_pool").fetchone()[0]
+        last = [dict(r) for r in c.execute("SELECT account_id,pin_id,status,error,datetime(created_at,'unixepoch') at "
+                                           "FROM repins ORDER BY id DESC LIMIT 5")]
+        resolved = {r[0][15:]: r[1] for r in c.execute("SELECT key,value FROM state WHERE key LIKE 'repin_resolved:%'")}
+    return {"pool": pool, "collect_error": db.get_state("repins_collect_error"), "resolved": resolved, "last": last}
+
+
 @mcp.tool()
 def status() -> dict:
     """Overall state: mode, accounts and whether they are connected, today's posts, last errors."""
@@ -65,6 +76,7 @@ def status() -> dict:
             "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(
                 __import__("pinbot.telegram_bot", fromlist=["owner"]).owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
                              "claim_code_set": bool(env("TG_CLAIM_CODE"))},
+            "repins": _repin_status(),
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 

@@ -43,7 +43,19 @@ def collect(cfg: dict) -> int:
         _table(c)
         for src in sources:
             try:
-                r = http.get(feed_url(src))
+                if "pin.it/" in src:  # short share link: find out what it points to
+                    target = str(http.get(src if src.startswith("http") else "https://" + src).url)
+                    m = re.search(r"/pin/(\d{6,})", target)
+                    if m:  # a single pin
+                        added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
+                                           (m.group(1), src, time.time())).rowcount
+                        continue
+                    src_path = re.sub(r"^https?://[^/]+/", "", target).split("?")[0].strip("/")
+                    src_path = re.sub(r"/_?(created|saved|pins)$", "", src_path)
+                    db.set_state(f"repin_resolved:{src}", src_path)
+                else:
+                    src_path = src
+                r = http.get(feed_url(src_path))
                 r.raise_for_status()
                 for pid in parse_feed(r.text):
                     added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
