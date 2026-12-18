@@ -195,6 +195,12 @@ def handle(update: dict) -> None:
             db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
             send("Привет! Я управляю автопостингом в Pinterest. Кнопки внизу.\n\n" + stats_text(), chat)
             return
+        if not owner():
+            log.warning("telegram: /start with a wrong claim code")
+            db.set_state("tg_error", "start with wrong code")
+            send("Код в ссылке устарел. Запустите на сервере bash /opt/pinbot/set-bot.sh ещё раз и откройте "
+                 "новую ссылку из последней строки.", chat, reply_markup={"remove_keyboard": True})
+            return
     if chat != owner():
         return  # strangers get no answer
     if text in (B_STATS, "/stats"):

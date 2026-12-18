@@ -101,7 +101,7 @@ _SKIP = ("сохран", "внешност", "референс", "1в1", "1 в 1
 
 def _technical(clause: str) -> bool:
     c = clause.lower().strip()
-    return (len(c) < 8 or any(k in c for k in _SKIP) or bool(re.search(r"\d+\s*[:x×/]\s*\d+", c))
+    return (len(c) < 8 or len(c.split()) < 3 or any(k in c for k in _SKIP) or bool(re.search(r"\d+\s*[:x×/]\s*\d+", c))
             or sum(ch.isdigit() for ch in c) > 2)
 _H_TITLE = ["Нейрофото: {look} — повторите со своим лицом", "{look} — нейрофото по вашему фото",
             "Нейрофотосессия: {look}", "Такое фото можно сделать со своим лицом: {look}",
