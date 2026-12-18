@@ -71,7 +71,7 @@ def check_pinterest(account_id: str) -> dict:
     from . import composio_publisher as cp
     from .pipeline import account
     acc = account(load_config(), account_id)
-    ca_id, user_id = cp.resolve(acc)
+    ca_id, user_id = ("composio-connect", "") if env("COMPOSIO_API_KEY").startswith("ck_") else cp.resolve(acc)
     boards = cp._items(cp._run(acc, "PINTEREST_LIST_BOARDS", {"page_size": 250}))
     return {"connected_account_id": ca_id, "user_id": user_id,
             "boards": [b.get("name") for b in boards], "target_board": acc["board"]}

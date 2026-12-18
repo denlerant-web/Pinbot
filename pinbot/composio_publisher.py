@@ -43,6 +43,9 @@ def resolve(acc: dict) -> tuple[str, str]:
 
 
 def _run(acc: dict, slug: str, args: dict) -> Any:
+    if env("COMPOSIO_API_KEY").startswith("ck_"):  # Composio Connect consumer key
+        from .composio_connect import execute
+        return execute(slug, args)
     ca_id, user_id = resolve(acc)
     r = client().tools.execute(slug, args, connected_account_id=ca_id, user_id=user_id,
                                dangerously_skip_version_check=True)
