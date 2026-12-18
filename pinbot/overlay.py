@@ -133,21 +133,65 @@ def render_caption(img: Image.Image, text: str, cfg: dict) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
 
-def render_hook(img: Image.Image, title: str, line: str, cfg: dict) -> Image.Image:
-    """Variant B: serif title and one short call-to-action line, no prompt text."""
+# Headline variants tested against each other. Every one says plainly that the photo is made by AI.
+HOOKS = {
+    "h1": ("ЭТО ФОТО ИИ", "Хочешь так же?", "Повтори со своим лицом · кнопка «Перейти»"),
+    "h2": ("ФОТО СОЗДАНО ИИ", "Это не фотосессия", "Сделай такое по своему селфи · «Перейти»"),
+    "h3": ("ЭТО ФОТО ИИ", "А если с твоим лицом?", "Загрузи селфи по кнопке «Перейти»"),
+    "h4": ("НЕЙРОФОТО · ЭТО ФОТО ИИ", "Без фотографа", "Такое же фото с тобой · кнопка «Перейти»"),
+}
+
+
+def _spaced(d, xy, text, font, fill, spacing):
+    """Letter-spaced small caps line, centred on xy (anchor middle-bottom)."""
+    widths = [d.textlength(ch, font=font) for ch in text]
+    total = sum(widths) + spacing * (len(text) - 1)
+    x = xy[0] - total / 2
+    for ch, cw in zip(text, widths):
+        d.text((x, xy[1]), ch, font=font, anchor="ls", fill=fill)
+        x += cw + spacing
+
+
+def render_hook(img: Image.Image, kicker: str, title: str, line: str, cfg: dict) -> Image.Image:
+    """Hook style: letter-spaced "ЭТО ФОТО ИИ" label, large italic serif headline, thin rule, call to action."""
     w, h = img.size
-    img = _shade_bottom(img, 0.68, cfg.get("shade_strength", 175))
+    img = _shade_bottom(img, 0.6, cfg.get("shade_strength", 175))
     layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     color = _rgba(cfg.get("color", "#FFFFFF"))
-    lf = _font(cfg.get("body_font", "fonts/Inter.ttf"), max(14, int(w * 0.036)), 500)
-    y_line = h - int(h * 0.075)
-    d.text((w // 2, y_line), line, font=lf, anchor="md", fill=color)
-    tf = _font(cfg.get("title_font", "fonts/PlayfairDisplay.ttf"), int(w * 0.135), 400)
-    d.text((w // 2, y_line - int(h * 0.035)), title, font=tf, anchor="md", fill=color)
+    soft = color[:3] + (215,)
+    # call to action at the bottom
+    lf = _font(cfg.get("body_font", "fonts/Inter.ttf"), max(14, int(w * 0.034)), 500)
+    y = h - int(h * 0.07)
+    d.text((w // 2, y), line, font=lf, anchor="ms", fill=soft)
+    # thin rule
+    y -= int(h * 0.04)
+    rw = int(w * 0.09)
+    d.line([(w // 2 - rw, y), (w // 2 + rw, y)], fill=soft, width=max(1, w // 600))
+    # headline: italic serif, shrinks to fit, wraps to two lines if needed
+    y -= int(h * 0.03)
+    size = int(w * 0.115)
+    tpath = cfg.get("hook_font", "fonts/PlayfairDisplay-Italic.ttf")
+    while True:
+        tf = _font(tpath, size, 450)
+        words, lines = title.split(), [title]
+        if d.textlength(title, font=tf) > w * 0.86 and len(words) > 1:
+            best = min(range(1, len(words)), key=lambda i: abs(d.textlength(" ".join(words[:i]), font=tf)
+                                                                - d.textlength(" ".join(words[i:]), font=tf)))
+            lines = [" ".join(words[:best]), " ".join(words[best:])]
+        if max(d.textlength(t, font=tf) for t in lines) <= w * 0.86 or size < w * 0.06:
+            break
+        size = int(size * 0.92)
+    lh = int(size * 1.12)
+    for t in reversed(lines):
+        d.text((w // 2, y), t, font=tf, anchor="ms", fill=color)
+        y -= lh
+    # letter-spaced label
+    kf = _font(cfg.get("body_font", "fonts/Inter.ttf"), max(12, int(w * 0.031)), 600)
+    _spaced(d, (w // 2, y + int(lh * 0.05)), kicker, kf, soft, spacing=w * 0.008)
     alpha = layer.getchannel("A")
     shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    shadow.putalpha(alpha.filter(ImageFilter.GaussianBlur(max(2, w // 300))).point(lambda a: int(a * 0.75)))
+    shadow.putalpha(alpha.filter(ImageFilter.GaussianBlur(max(2, w // 250))).point(lambda a: int(a * 0.8)))
     out = Image.alpha_composite(img.convert("RGBA"), shadow)
     return Image.alpha_composite(out, layer).convert("RGB")
 
@@ -162,9 +206,8 @@ def render(image_bytes: bytes, text: str, cfg: dict, body: str = "", variant: st
     w = round(min(src.width, src.height * cw / ch) * scale)
     h = round(w * ch / cw)
     img = ImageOps.fit(src, (w, h), Image.LANCZOS)
-    if variant == "hook":
-        img = render_hook(img, cfg.get("hook_title", "Нейрофото"),
-                          cfg.get("hook_line", "Повтори со своим лицом · кнопка «Перейти»"), cfg)
+    if variant in HOOKS or variant == "hook":
+        img = render_hook(img, *HOOKS.get(variant, HOOKS["h1"]), cfg)
     elif cfg.get("style") == "prompt" and body:
         img = render_prompt(img, cfg.get("title", "Prompt"), body, cfg)
     elif text:

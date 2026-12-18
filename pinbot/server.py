@@ -166,7 +166,8 @@ def _dashboard_html() -> str:
         f"<td><div class=bar style='width:{70 * d['pins'] // mx}px'></div>{d['pins']}</td>"
         f"<td><div class='bar b2' style='width:{70 * d['impressions'] // mi}px'></div>{d['impressions']}</td>"
         f"<td>{d['saves']}</td><td>{d['outbound']}</td></tr>" for d in days)
-    vnames = {"prompt": "Промпт на фото", "hook": "«Нейрофото» + кнопка"}
+    vnames = {"prompt": "Промпт на фото", "hook": "«Нейрофото» + кнопка",
+              **{k: f"«{v[1]}»" for k, v in __import__("pinbot.overlay", fromlist=["HOOKS"]).HOOKS.items()}}
     def group_table(items, label):
         body = "".join(f"<tr><td style='white-space:normal'>{html.escape(vnames.get(g['name'], g['name']))}</td>"
                        f"<td>{g['pins']}</td><td>{g['impressions']}</td><td>{g['outbound']}</td>"
@@ -278,6 +279,8 @@ def main() -> None:
     @contextlib.asynccontextmanager
     async def lifespan(a):
         sched.start()
+        from . import telegram_bot
+        telegram_bot.start()
         try:
             async with inner(a):
                 yield

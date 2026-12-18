@@ -119,7 +119,7 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
     prompt = photo["prompt"] or ""
     variant = variant or choose_variant(acc)
     board = choose_board(acc, prompt)
-    t = texts.hook_text(prompt, acc) if variant == "hook" else texts.generate(prompt or photo["caption"], acc, avoid)
+    t = texts.hook_text(prompt, acc) if variant != "prompt" else texts.generate(prompt or photo["caption"], acc, avoid)
     jpeg = overlay.render(Path(photo["path"]).read_bytes(), t.overlay, cfg.get("overlay", {}), body=prompt,
                           variant=variant)
     result = {"account": account_id, "photo": photo["post_id"], "title": t.title, "variant": variant,

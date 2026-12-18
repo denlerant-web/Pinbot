@@ -46,7 +46,7 @@ def resolve(acc: dict) -> tuple[str, str]:
     if want in _resolved:
         return _resolved[want]
     items = client().connected_accounts.list(toolkit_slugs=["pinterest"], statuses=["ACTIVE"]).items
-    match = [i for i in items if want and want in (i.id, i.alias, i.word_id)]
+    match = [i for i in items if want and want in (i.id, i.alias, i.word_id, i.user_id)]
     if not match and len(items) == 1:
         match = items
     if not match:

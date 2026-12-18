@@ -143,5 +143,5 @@ def hook_text(prompt: str, account: dict) -> PinText:
     tags = " ".join(random.sample(["#нейрофото", "#aiфото", "#нейрофотосессия"], 2))
     desc = (f"{look[0].upper() + look[1:]}.\n\n{random.choice(_H_INTRO)} {random.choice(_H_CTA)}"
             f"\n\n{keys}\n{tags}")
-    return PinText(title=title[:100], description=desc[:800], overlay="Нейрофото",
+    return PinText(title=title[:100], description=desc[:800], overlay="Это фото ИИ",
                    alt_text=("Нейрофото: " + look)[:200])
