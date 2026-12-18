@@ -75,7 +75,7 @@ def _accounts() -> list[dict]:
 
 def stats_text() -> str:
     from . import stats
-    from .pipeline import _posts_today, daily_limit
+    from .pipeline import _posts_today, daily_limit, night_count
     tz_name = load_config().get("timezone", "UTC")
     start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
     lines = ["⏸ Публикация на паузе" if db.get_state("paused") == "1" else "▶️ Публикация идёт", ""]
@@ -94,7 +94,7 @@ def stats_text() -> str:
             if last:
                 import zoneinfo
                 when = dt.datetime.fromtimestamp(last[0], zoneinfo.ZoneInfo(tz_name)).strftime("%H:%M")
-            lines.append(f"👤 {a['id']}: сегодня {done} из {daily_limit(a)} пинов"
+            lines.append(f"👤 {a['id']}: сегодня {done} из {daily_limit(a) + night_count(a)} пинов"
                          + (f", последний в {when}" if when else "") + (f", ошибок {errs}" if errs else ""))
             lines.append(f"   фото в запасе: {left}")
             from . import repins

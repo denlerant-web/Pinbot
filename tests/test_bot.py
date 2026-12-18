@@ -68,3 +68,14 @@ def test_related_sources():
         def get(self, url):
             return type("R", (), {"text": html})()
     assert repins.related_sources(H(), "123") == ["annaai/neuro-portraits", "annaai"]
+
+
+def test_night_window():
+    import datetime as dt, zoneinfo
+    from pinbot import pipeline
+    tz = zoneinfo.ZoneInfo("Europe/Moscow")
+    acc = {"id": "n1", "max_per_day": 100, "window": ["08:00", "23:59"],
+           "night": {"window": ["00:00", "07:59"], "per_night": 18}}
+    assert pipeline.is_due(acc, dt.datetime(2026, 12, 19, 0, 5, tzinfo=tz))
+    assert pipeline.is_due(acc, dt.datetime(2026, 12, 19, 9, 0, tzinfo=tz))
+    assert not pipeline.is_due({**acc, "night": {}}, dt.datetime(2026, 12, 19, 3, 0, tzinfo=tz))

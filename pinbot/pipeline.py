@@ -69,14 +69,28 @@ def daily_limit(acc: dict) -> int:
     return min(target, ramp.get("start", 15) + days * ramp.get("step", 15))
 
 
+def night_count(acc: dict) -> int:
+    return int((acc.get("night") or {}).get("per_night", 0))
+
+
+def _since(c, account_id: str, ts: float) -> int:
+    return c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' AND created_at>=?",
+                     (account_id, ts)).fetchone()[0]
+
+
 def is_due(acc: dict, now: dt.datetime) -> bool:
-    """Spread the daily limit evenly over the active hours (window: ["08:00", "23:30"])."""
-    a, b = [dt.datetime.combine(now.date(), dt.time.fromisoformat(x), now.tzinfo) for x in acc["window"]]
-    if not a <= now <= b:
-        return False
-    with db.conn() as c:
-        done = _posts_today(c, acc["id"])
-    return done < daily_limit(acc) * (now - a) / (b - a) + 1
+    """Spread the daily limit evenly over the active hours (window: ["08:00", "23:30"]), and `night.per_night`
+    pins over the night window (night: {window: ["00:00", "08:00"], per_night: 18})."""
+    plans = [(acc["window"], daily_limit(acc))]
+    if night_count(acc):
+        plans.append((acc["night"].get("window", ["00:00", "08:00"]), night_count(acc)))
+    for window, count in plans:
+        a, b = [dt.datetime.combine(now.date(), dt.time.fromisoformat(x), now.tzinfo) for x in window]
+        if a <= now <= b:
+            with db.conn() as c:
+                done = _since(c, acc["id"], a.timestamp())
+            return done < min(count, count * (now - a) / (b - a) + 1)
+    return False
 
 
 def _pick_photo(c, account_id: str, need_prompt: bool = False, channels: list | None = None):
@@ -128,7 +142,7 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
     if db.get_state("paused") == "1" and force_dry is None:
         return {"account": account_id, "status": "paused"}
     with db.conn() as c:
-        if force_dry is None and _posts_today(c, account_id) >= daily_limit(acc):
+        if force_dry is None and _posts_today(c, account_id) >= daily_limit(acc) + night_count(acc):
             return {"account": account_id, "status": "daily_limit"}
         style = cfg.get("overlay", {}).get("style")
         variant = variant or choose_variant(acc)
