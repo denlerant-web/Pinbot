@@ -126,9 +126,11 @@ def create_pin(acc: dict, image_url: str, t) -> str:
         args["link"] = acc["link"]
     data = _run(acc, "PINTEREST_CREATE_PIN", args)
     pin_id = data.get("id") or (data.get("response_data") or {}).get("id")
-    # Check the pin really appeared on the board, like the service Denis used before.
-    for p in _items(_run(acc, "PINTEREST_LIST_PINS", {"board_id": board, "page_size": 25})):
-        if p.get("id") == pin_id or p.get("title") == args["title"]:
+    if pin_id:  # Pinterest returned the created pin: that is the confirmation
+        return str(pin_id)
+    # No id in the answer: look for the pin among the newest pins of the board.
+    for p in _items(_run(acc, "PINTEREST_LIST_PINS", {"board_id": board, "page_size": 100})):
+        if p.get("title") == args["title"]:
             return str(p["id"])
     raise ComposioError(f"Пин отправлен (ответ {str(data)[:200]}), но на доске его не видно")
 
@@ -136,5 +138,8 @@ def create_pin(acc: dict, image_url: str, t) -> str:
 def connect_link(account_id: str) -> str:
     """Pinterest login link for one account, through Composio's managed OAuth."""
     # Creates a Composio-managed Pinterest auth config in the project if there is none yet.
-    req = client().toolkits.authorize(user_id=f"pinbot-{account_id}", toolkit="pinterest")
+    try:
+        req = client().toolkits.authorize(user_id=f"pinbot-{account_id}", toolkit="pinterest")
+    except Exception as e:
+        return f"Ошибка Composio: {type(e).__name__}: {str(e)[:400]}"
     return req.redirect_url
