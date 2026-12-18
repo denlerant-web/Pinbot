@@ -189,18 +189,18 @@ def handle(update: dict) -> None:
     if not chat or msg.get("chat", {}).get("type") != "private":
         return
     code = env("TG_CLAIM_CODE").strip()
-    if text.startswith("/start"):
-        arg = text[6:].strip()
-        if not owner() and code and arg == code:
+    db.set_state("tg_last_message", f"{time.strftime('%H:%M:%S', time.gmtime())} UTC: "
+                 + ("owner" if chat == owner() else "start" if text.startswith("/start") else "other"))
+    if not owner():
+        # Not linked yet: the code from the start link, or sent as a plain message, links the bot to this chat.
+        if code and code in text:
             db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
             send("Привет! Я управляю автопостингом в Pinterest. Кнопки внизу.\n\n" + stats_text(), chat)
-            return
-        if not owner():
-            log.warning("telegram: /start with a wrong claim code")
-            db.set_state("tg_error", "start with wrong code")
-            send("Код в ссылке устарел. Запустите на сервере bash /opt/pinbot/set-bot.sh ещё раз и откройте "
-                 "новую ссылку из последней строки.", chat, reply_markup={"remove_keyboard": True})
-            return
+        else:
+            send("Чтобы привязать бота, пришлите мне код. Его покажет команда на сервере:\n"
+                 "grep TG_CLAIM_CODE /opt/pinbot/.env\n(код — всё после знака =)", chat,
+                 reply_markup={"remove_keyboard": True})
+        return
     if chat != owner():
         return  # strangers get no answer
     if text in (B_STATS, "/stats"):

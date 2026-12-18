@@ -15,7 +15,7 @@ def test_bot_owner_lock_and_commands(monkeypatch):
     db.set_state("tg_owner", "")
     msg = lambda chat, text: {"message": {"chat": {"id": chat, "type": "private"}, "text": text}}
     tg.handle(msg(5, "/start wrong")); tg.handle(msg(5, tg.B_PAUSE))
-    assert len(sent) == 1 and "устарел" in sent[0][1]["text"]  # wrong code: told the link is stale
+    assert len(sent) == 2 and "TG_CLAIM_CODE" in sent[0][1]["text"]  # not linked: asked for the code
     assert db.get_state("paused") != "1"  # and cannot control anything
     tg.handle(msg(7, "/start abc123")); assert tg.owner() == "7"
     n = len(sent); tg.handle(msg(5, "/start abc123")); assert tg.owner() == "7" and len(sent) == n  # claimed once, strangers ignored
