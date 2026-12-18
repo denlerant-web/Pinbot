@@ -36,6 +36,15 @@ def build() -> BackgroundScheduler:
             if acc.get("window") and is_due(acc, now):
                 _job(acc["id"])
 
+    def _stats() -> None:
+        try:
+            from . import stats
+            log.info("stats refreshed for %s pins", stats.refresh())
+        except Exception:
+            log.exception("stats refresh failed")
+
+    s.add_job(_stats, IntervalTrigger(hours=1), id="stats",
+              next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=3))
     s.add_job(_tick, IntervalTrigger(minutes=5, jitter=90), id="tick", max_instances=1, coalesce=True)
     for acc in cfg["accounts"]:
         for i, hhmm in enumerate(acc.get("schedule", [])):

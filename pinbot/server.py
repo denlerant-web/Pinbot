@@ -127,42 +127,71 @@ def _dashboard_html() -> str:
     import datetime as dt
     import html
     import zoneinfo
+    from . import stats
     from .pipeline import daily_limit
     cfg = load_config()
     tz = zoneinfo.ZoneInfo(cfg.get("timezone", "UTC"))
-    start = dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    now = dt.datetime.now(tz)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     with db.conn() as c:
-        rows = c.execute("SELECT p.*, ph.post_id FROM posts p LEFT JOIN photos ph ON ph.id=p.photo_id "
-                         "WHERE p.status IN ('posted','error') ORDER BY p.id DESC LIMIT 40").fetchall()
         total_photos = c.execute("SELECT COUNT(*) FROM photos WHERE prompt!=''").fetchone()[0]
+        errs = c.execute("SELECT created_at, error FROM posts WHERE status='error' AND created_at>=? "
+                         "ORDER BY id DESC LIMIT 5", (now.timestamp() - 3600,)).fetchall()
         cards = []
         for acc in cfg["accounts"]:
             posted = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' AND created_at>=?",
                                (acc["id"], start)).fetchone()[0]
-            errors = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='error' AND created_at>=?",
-                               (acc["id"], dt.datetime.now(tz).timestamp() - 3600)).fetchone()[0]
             used = c.execute("SELECT COUNT(DISTINCT photo_id) FROM posts WHERE account_id=? AND status='posted'",
                              (acc["id"],)).fetchone()[0]
-            cards.append(f"<div class=card><b>{html.escape(acc['id'])}</b><br>Сегодня: <b>{posted}</b> из "
-                         f"{daily_limit(acc)} · ошибок за час: {errors}<br>Фото в запасе: {max(0, total_photos - used)}</div>")
-    mode = "публикация включена" if not dry_run() else "тестовый режим"
+            cards.append(f"<div class=card><div class=k>{html.escape(acc['id'])} · сегодня</div>"
+                         f"<div class=v>{posted}<small> / {daily_limit(acc)}</small></div>"
+                         f"<div class=k>фото в запасе: {max(0, total_photos - used)}</div></div>")
+    mode = "✅ публикация включена" if not dry_run() else "🧪 тестовый режим"
     if db.get_state("paused") == "1":
-        mode = "на паузе"
-    items = []
-    for r in rows:
-        t = dt.datetime.fromtimestamp(r["created_at"], tz).strftime("%d.%m %H:%M")
-        if r["status"] == "posted":
-            link = f'<a href="https://www.pinterest.com/pin/{html.escape(str(r["pin_id"]))}/">{html.escape(r["title"] or "пин")}</a>'
-            items.append(f"<li><span class=t>{t}</span> ✅ {link}</li>")
-        else:
-            items.append(f"<li><span class=t>{t}</span> ❌ {html.escape((r['error'] or '')[:160])}</li>")
+        mode = "⏸ на паузе"
+    week = stats.daily(7)
+    tot = {k: sum(d[k] for d in week) for k in ("pins", "impressions", "saves", "clicks", "outbound")}
+    names = {"pins": "пинов", "impressions": "показов", "saves": "сохранений", "clicks": "кликов", "outbound": "переходов"}
+    totals = "".join(f"<div class=card><div class=v>{tot[k]:,}</div><div class=k>{names[k]} за 7 дней</div></div>"
+                     .replace(",", " ") for k in names)
+    days = stats.daily(14)
+    mx = max([d["pins"] for d in days] + [1])
+    mi = max([d["impressions"] for d in days] + [1])
+    trs = "".join(
+        f"<tr><td>{d['day'][8:]}.{d['day'][5:7]}</td>"
+        f"<td><div class=bar style='width:{70 * d['pins'] // mx}px'></div>{d['pins']}</td>"
+        f"<td><div class='bar b2' style='width:{70 * d['impressions'] // mi}px'></div>{d['impressions']}</td>"
+        f"<td>{d['saves']}</td><td>{d['outbound']}</td></tr>" for d in days)
+    pins = "".join(
+        f"<li><span class=t>{r['time'][5:]}</span> <a href='{r['url']}'>{html.escape(r['title'] or 'пин')}</a>"
+        f"<div class=m>👁 {r['impressions']} · 📌 {r['saves']} · 🔗 {r['outbound']}</div></li>"
+        for r in stats.rows(3)[:40])
+    err_html = "".join(f"<li>❌ {dt.datetime.fromtimestamp(e['created_at'], tz):%H:%M} "
+                       f"{html.escape((e['error'] or '')[:160])}</li>" for e in errs)
+    upd = db.get_state("stats_updated")
+    upd = dt.datetime.fromtimestamp(float(upd), tz).strftime("%d.%m %H:%M") if upd else "ещё не обновлялась"
     return f"""<!doctype html><html lang=ru><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content=30>
-<title>Pinbot</title><style>body{{font:15px -apple-system,system-ui,sans-serif;margin:16px;color:#222}}
-.card{{background:#f4f4f6;border-radius:12px;padding:12px;margin:8px 0}}li{{margin:8px 0;list-style:none}}
-ul{{padding:0}}.t{{color:#888;font-size:13px;margin-right:6px}}a{{color:#c00}}</style></head><body>
-<h2>Pinbot</h2><div>Режим: <b>{mode}</b> · обновляется каждые 30 секунд</div>{''.join(cards)}
-<h3>Последние пины</h3><ul>{''.join(items) or '<li>Пока пусто</li>'}</ul></body></html>"""
+<meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content=60>
+<title>Pinbot</title><style>
+body{{font:15px -apple-system,system-ui,sans-serif;margin:0;padding:16px;color:#1d1d1f;background:#fafafa}}
+h2{{margin:0 0 4px}}h3{{margin:22px 0 8px}}.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}}
+.card{{background:#fff;border-radius:14px;padding:12px;box-shadow:0 1px 3px #0001}}.v{{font-size:26px;font-weight:600}}
+.v small{{font-size:15px;color:#888}}.k{{color:#777;font-size:13px}}table{{border-collapse:collapse;width:100%;background:#fff;border-radius:14px}}
+td,th{{white-space:nowrap;padding:7px 6px;text-align:left;font-size:14px;border-bottom:1px solid #eee}}th{{color:#888;font-weight:500}}
+.bar{{display:inline-block;height:9px;background:#e60023;border-radius:5px;margin-right:6px;vertical-align:middle}}.b2{{background:#999}}
+ul{{padding:0;margin:0}}li{{list-style:none;background:#fff;border-radius:12px;padding:10px;margin:6px 0}}
+.t{{color:#888;font-size:13px}}.m{{color:#666;font-size:13px;margin-top:3px}}a{{color:#e60023;text-decoration:none}}
+.btn{{display:inline-block;background:#e60023;color:#fff;padding:10px 14px;border-radius:12px;margin-top:8px}}
+</style></head><body>
+<h2>Pinbot</h2><div class=k>{mode} · {now:%d.%m %H:%M} · страница обновляется каждую минуту</div>
+<div class=grid style="margin-top:12px">{''.join(cards)}</div>
+<h3>Статистика Pinterest</h3><div class=grid>{totals}</div>
+<div class=k style="margin-top:6px">Статистика обновляется раз в час, последний раз: {upd}. Pinterest считает показы с задержкой до суток.</div>
+<a class=btn href="export.csv">⬇️ Выгрузить всё в Excel (CSV)</a>
+<h3>По дням</h3><table><tr><th>день</th><th>пинов</th><th>показов</th><th>сохр.</th><th>переходов</th></tr>{trs or '<tr><td colspan=5>пока пусто</td></tr>'}</table>
+{('<h3>Ошибки за час</h3><ul>' + err_html + '</ul>') if err_html else ''}
+<h3>Последние пины</h3><ul>{pins or '<li>пока пусто</li>'}</ul>
+</body></html>"""
 
 
 @mcp.custom_route("/img/{name}", methods=["GET"])
@@ -208,6 +237,21 @@ async def oauth_callback(request: Request):
 async def dashboard(request: Request):
     """Live status page for Denis (the secret is part of the address)."""
     return HTMLResponse(_dashboard_html())
+
+
+@mcp.custom_route("/" + SECRET + "/export.csv", methods=["GET"])
+async def export_csv(request: Request):
+    from starlette.responses import Response
+    from . import stats
+    return Response(stats.csv_text(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=pinbot-stats.csv"})
+
+
+@mcp.tool()
+def refresh_stats() -> str:
+    """Pull the latest pin statistics from Pinterest now."""
+    from . import stats
+    return f"Обновлено пинов: {stats.refresh()}"
 
 
 def main() -> None:
