@@ -52,6 +52,8 @@ def _posts_today(c, account_id: str) -> int:
 
 def daily_limit(acc: dict) -> int:
     """max_per_day, reached gradually: ramp.start pins on day 1, +ramp.step every day."""
+    if "limit_override" in acc:
+        return acc["limit_override"]
     target = acc.get("max_per_day", 3)
     ramp = acc.get("ramp")
     if not ramp:

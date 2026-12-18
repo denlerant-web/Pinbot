@@ -27,6 +27,9 @@ def env(name: str, default: str = "") -> str:
 
 
 def dry_run() -> bool:
+    cfg = load_config()
+    if "live" in cfg:  # the tracked config decides, so it can be switched with an update
+        return not cfg["live"]
     return env("DRY_RUN", "true").lower() != "false"
 
 
@@ -36,7 +39,8 @@ def api_base() -> str:
 
 
 def load_config() -> dict:
-    path = ROOT / "config.yaml"
-    if not path.exists():
-        path = ROOT / "config.example.yaml"
+    for name in ("config/pinbot.yaml", "config.yaml", "config.example.yaml"):
+        path = ROOT / name
+        if path.exists():
+            break
     return yaml.safe_load(path.read_text(encoding="utf-8"))

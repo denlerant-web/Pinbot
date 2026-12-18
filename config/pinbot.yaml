@@ -1,0 +1,24 @@
+# Рабочие настройки сервера. Изменения отсюда подтягиваются автообновлением.
+live: true                          # false = только превью, true = публикация
+timezone: Europe/Moscow
+sources:
+  - channel: alisseneuro            # фото из постов, промпт из первого комментария
+overlay:                            # по образцу Дениса
+  style: prompt                     # крупный заголовок + текст промпта снизу
+  title: Prompt
+  title_font: fonts/PlayfairDisplay.ttf
+  body_font: fonts/Inter.ttf
+  canvas: [1000, 1778]              # 9:16, как в образце
+accounts:
+  - id: alice_neuro                 # @alice_neuro, подключён в Composio
+    composio_account: pinterest_boist-laura   # имя или id (ca_...) подключения в Composio
+    board: "AI промпты для фото"    # GUESS: название новой доски, создаётся автоматически
+    board_description: "Готовые промпты для нейрофото: копируйте и пробуйте"
+    link: "https://t.me/soulneuro_ai?start=s_pinal"
+    language: ru
+    tone: "живой, короткие фразы, 1–2 эмодзи"   # GUESS
+    hashtags: 3
+    max_per_day: 100
+    limit_override: 1               # временно: 1 тестовый пин, потом убрать
+    ramp: {start: 20, step: 15}     # день 1: 20 пинов, +15 в день, 100 с 7-го дня. Уберите строку, чтобы сразу 100
+    window: ["08:00", "23:30"]      # пины равномерно распределяются по этому времени
