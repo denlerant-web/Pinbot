@@ -14,11 +14,25 @@ class ComposioError(RuntimeError):
     pass
 
 
+def _keys() -> list[str]:
+    return [env(n).strip() for n in ("COMPOSIO_PROJECT_KEY", "COMPOSIO_API_KEY") if env(n).strip()]
+
+
+def project_key() -> str:
+    """Developer project key (Hobby plan, ak_...). Anything that is not a ck_ consumer key."""
+    return next((k for k in _keys() if not k.startswith("ck_")), "")
+
+
+def connect_key() -> str:
+    """Composio Connect consumer key (ck_...), kept as a fallback."""
+    return next((k for k in _keys() if k.startswith("ck_")), "")
+
+
 def client():
     global _client
     if _client is None:
         from composio import Composio
-        _client = Composio(api_key=env("COMPOSIO_API_KEY"), toolkit_versions={"pinterest": "latest"})
+        _client = Composio(api_key=project_key(), toolkit_versions={"pinterest": "latest"})
     return _client
 
 
@@ -42,16 +56,31 @@ def resolve(acc: dict) -> tuple[str, str]:
     return _resolved[want]
 
 
-def _run(acc: dict, slug: str, args: dict) -> Any:
-    if env("COMPOSIO_API_KEY").strip().startswith("ck_"):  # Composio Connect consumer key
-        from .composio_connect import execute
-        return execute(slug, args)
+def _run_project(acc: dict, slug: str, args: dict) -> Any:
     ca_id, user_id = resolve(acc)
     r = client().tools.execute(slug, args, connected_account_id=ca_id, user_id=user_id,
                                dangerously_skip_version_check=True)
     if not r.get("successful"):
         raise ComposioError(f"{slug}: {r.get('error')}")
     return r.get("data") or {}
+
+
+def _run(acc: dict, slug: str, args: dict) -> Any:
+    """Project key first (Hobby plan). If it has no Pinterest connection yet or fails, use Connect."""
+    from . import db
+    if project_key():
+        try:
+            data = _run_project(acc, slug, args)
+            db.set_state("composio_route", "project")
+            return data
+        except Exception as e:
+            if not connect_key():
+                raise
+            db.set_state("composio_project_error", str(e)[:300])
+    from .composio_connect import execute
+    data = execute(slug, args)
+    db.set_state("composio_route", "connect")
+    return data
 
 
 def _items(data: Any) -> list[dict]:
@@ -68,6 +97,17 @@ def _items(data: Any) -> list[dict]:
 
 
 def board_id(acc: dict) -> str:
+    from . import db
+    key = f"board_id:{acc['id']}:{acc['board']}"
+    cached = db.get_state(key)
+    if cached:
+        return cached
+    bid = _find_or_create_board(acc)
+    db.set_state(key, bid)
+    return bid
+
+
+def _find_or_create_board(acc: dict) -> str:
     name = acc["board"].strip().lower()
     for b in _items(_run(acc, "PINTEREST_LIST_BOARDS", {"page_size": 250})):
         if str(b.get("name", "")).strip().lower() == name:

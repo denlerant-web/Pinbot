@@ -56,8 +56,11 @@ def status() -> dict:
         version = (ROOT / ".git" / head[5:]).read_text().strip()[:7] if head.startswith("ref:") else head[:7]
     except OSError:
         version = "?"
-    key = env("COMPOSIO_API_KEY").strip()
-    return {"version": version, "composio_key": (key[:3] + "…") if key else "missing",
+    from . import composio_publisher as cpub
+    return {"version": version, "composio_project_key": (cpub.project_key()[:3] + "…") if cpub.project_key() else "missing",
+            "composio_connect_key": (cpub.connect_key()[:3] + "…") if cpub.connect_key() else "missing",
+            "composio_route": db.get_state("composio_route"),
+            "composio_project_error": db.get_state("composio_project_error"),
             "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
@@ -68,8 +71,8 @@ def connect_link(account_id: str) -> str:
     """Link that Denis opens in his browser to connect a Pinterest account (logs in on pinterest.com)."""
     if account_id not in _accounts():
         return f"Неизвестный аккаунт. Есть: {_accounts()}"
-    if env("COMPOSIO_API_KEY"):
-        from . import composio_publisher
+    from . import composio_publisher
+    if composio_publisher.project_key():
         return composio_publisher.connect_link(account_id)
     return f'{env("PUBLIC_BASE_URL").rstrip("/")}/oauth/start?account={account_id}&key={SECRET}'
 
@@ -80,7 +83,7 @@ def check_pinterest(account_id: str) -> dict:
     from . import composio_publisher as cp
     from .pipeline import account
     acc = account(load_config(), account_id)
-    ca_id, user_id = ("composio-connect", "") if env("COMPOSIO_API_KEY").startswith("ck_") else cp.resolve(acc)
+    ca_id, user_id = cp.resolve(acc) if cp.project_key() else ("composio-connect", "")
     boards = cp._items(cp._run(acc, "PINTEREST_LIST_BOARDS", {"page_size": 250}))
     return {"connected_account_id": ca_id, "user_id": user_id,
             "boards": [b.get("name") for b in boards], "target_board": acc["board"]}

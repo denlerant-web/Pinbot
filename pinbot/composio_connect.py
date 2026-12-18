@@ -32,7 +32,8 @@ def _result_json(res) -> dict:
 
 
 async def _call(tool: str, args: dict, url: str) -> dict:
-    http = create_mcp_http_client(headers={"x-consumer-api-key": env("COMPOSIO_API_KEY").strip()},
+    from .composio_publisher import connect_key
+    http = create_mcp_http_client(headers={"x-consumer-api-key": connect_key()},
                                   timeout=httpx2.Timeout(120))
     async with Client(streamable_http_client(url, http_client=http)) as c:
         res = await c.call_tool(tool, args)
