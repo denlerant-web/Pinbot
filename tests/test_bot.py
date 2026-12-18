@@ -39,3 +39,23 @@ def test_bot_owner_lock_and_commands(monkeypatch):
     assert tg.owner() == ""  # a new claim code resets the owner
     for k in ("limit:" + acc["id"], "ab_hook", "accounts_extra", "paused"):
         db.set_state(k, "")
+
+
+def test_repins(monkeypatch):
+    import datetime as dt, zoneinfo
+    from pinbot import repins, composio_publisher as cp
+    assert repins.feed_url("someuser") == "https://www.pinterest.com/someuser/feed.rss"
+    assert repins.feed_url("https://ru.pinterest.com/someuser/neuro/") == "https://www.pinterest.com/someuser/neuro.rss"
+    xml = "<item><link>https://www.pinterest.com/pin/1234567890/</link></item><guid>https://ru.pinterest.com/pin/1234567890/</guid>"
+    assert repins.parse_feed(xml) == ["1234567890"]
+    calls = []
+    monkeypatch.setattr(cp, "board_id", lambda acc: "B1")
+    monkeypatch.setattr(cp, "_run", lambda acc, slug, args: calls.append((slug, args)) or {})
+    with db.conn() as c:
+        repins._table(c)
+        c.execute("INSERT OR IGNORE INTO repin_pool VALUES('555000111','x',0)")
+    cfg = {"accounts": [{"id": "a1", "window": ["00:00", "23:59"]}], "repins": {"cross_save": True}}
+    r = repins.save_one(cfg["accounts"][0], cfg)
+    assert r["status"] == "saved" and calls == [("PINTEREST_SAVE_PIN", {"pin_id": "555000111", "board_id": "B1"})]
+    assert repins.save_one(cfg["accounts"][0], cfg)["status"] == "no_pins_to_save"  # never saves a pin twice
+    assert repins.today("a1") == (1, 0)

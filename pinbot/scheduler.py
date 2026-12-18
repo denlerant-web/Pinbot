@@ -32,6 +32,30 @@ def _collect() -> None:
         log.exception("collect failed")
 
 
+def _repin(acc: dict, cfg: dict, now) -> None:
+    from . import repins
+    per_day = acc.get("repins_per_day", (cfg.get("repins") or {}).get("per_day", 0))
+    if not acc.get("window") or db.get_state("paused") == "1" or not repins.is_due(acc, per_day, now):
+        return
+    try:
+        res = repins.save_one(acc, cfg)
+    except Exception as e:
+        res = {"status": "error", "error": str(e)[:300]}
+    log.info("repin %s", res)
+    if res.get("status") == "error":
+        from . import telegram_bot as tg
+        tg.notify(f"⚠️ {acc['id']}: не получилось сохранить чужой пин.\n{res.get('error', '')[:400]}",
+                  key=f"repin:{acc['id']}", every_s=6 * 3600)
+
+
+def _collect_repins() -> None:
+    from . import repins
+    try:
+        log.info("repin pool +%s", repins.collect(load_config()))
+    except Exception:
+        log.exception("repin collect failed")
+
+
 def build() -> BackgroundScheduler:
     cfg = load_config()
     tz = cfg.get("timezone", "UTC")
@@ -41,9 +65,11 @@ def build() -> BackgroundScheduler:
         import zoneinfo
         from .pipeline import is_due
         now = datetime.datetime.now(zoneinfo.ZoneInfo(tz))
-        for acc in load_config()["accounts"]:
+        cfg_now = load_config()
+        for acc in cfg_now["accounts"]:
             if acc.get("window") and is_due(acc, now):
                 _job(acc["id"])
+            _repin(acc, cfg_now, now)
 
     def _stats() -> None:
         try:
@@ -62,6 +88,8 @@ def build() -> BackgroundScheduler:
         from . import telegram_bot as tg
         tg.send("🌙 Итоги дня\n\n" + tg.stats_text())
 
+    s.add_job(_collect_repins, IntervalTrigger(hours=6), id="repin_pool",
+              next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=1))
     s.add_job(_daily_report, CronTrigger(hour=23, minute=59, timezone=tz), id="daily_report")
     s.add_job(_tick, IntervalTrigger(minutes=3, jitter=30), id="tick", max_instances=1, coalesce=True)
     for acc in cfg["accounts"]:

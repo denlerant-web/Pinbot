@@ -97,6 +97,10 @@ def stats_text() -> str:
             lines.append(f"👤 {a['id']}: сегодня {done} из {daily_limit(a)} пинов"
                          + (f", последний в {when}" if when else "") + (f", ошибок {errs}" if errs else ""))
             lines.append(f"   фото в запасе: {left}")
+            from . import repins
+            saved, rerr = repins.today(a["id"])
+            if saved or rerr:
+                lines.append(f"   сохранено чужих пинов: {saved}" + (f", ошибок {rerr}" if rerr else ""))
     week = stats.daily(7)
     if week:
         imp = sum(d["impressions"] for d in week); out = sum(d["outbound"] for d in week)

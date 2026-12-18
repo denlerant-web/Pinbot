@@ -55,3 +55,11 @@ new_account:
   link: "https://t.me/soulneuro_ai?start=s_adelpin"
   sources: [soul_neuro]
   max_per_day: 15
+
+# Saving other people's pins (Denis asked 2026-12-18): spread over the posting window.
+repins:
+  per_day: 15                       # per account; an account can set repins_per_day
+  board: "Идеи для нейрофото"
+  board_description: "Вдохновение для нейрофотосессий: образы, позы, свет"
+  cross_save: true                  # accounts also save each other's pins
+  sources: []                       # Pinterest accounts or boards: "username" or "username/board"
