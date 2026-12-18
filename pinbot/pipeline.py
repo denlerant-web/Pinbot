@@ -108,6 +108,8 @@ def run_once(account_id: str, force_dry: bool | None = None) -> dict:
         path = out / f"{account_id}_{photo['id']}.jpg"
         path.write_bytes(jpeg)
         result["preview_file"] = str(path)
+        if env("PUBLIC_BASE_URL"):
+            result["preview_url"] = save_public(jpeg)  # open in a browser to see the pin
     else:
         try:
             if acc.get("composio_account"):  # Composio managed OAuth (recommended)
