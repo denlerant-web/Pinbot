@@ -227,6 +227,14 @@ def handle(update: dict) -> None:
 
 def _loop() -> None:
     offset = 0
+    try:
+        me = _call("getMe")
+        hook = _call("getWebhookInfo").get("url", "")
+        db.set_state("tg_me", me.get("username", ""))
+        if hook:  # another service receives this bot's messages; getUpdates would fail
+            db.set_state("tg_error", f"webhook set: {hook.split('/')[2] if '//' in hook else hook}"[:200])
+    except Exception as e:
+        db.set_state("tg_error", f"start: {e}"[:200])
     while True:
         try:
             updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"])
