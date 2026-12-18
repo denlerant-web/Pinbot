@@ -229,7 +229,9 @@ def _loop() -> None:
     offset = 0
     while True:
         try:
-            for u in _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"]):
+            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"])
+            db.set_state("tg_error", "")
+            for u in updates:
                 offset = u["update_id"] + 1
                 try:
                     handle(u)
@@ -237,6 +239,7 @@ def _loop() -> None:
                     log.exception("telegram update failed")
         except Exception as e:
             log.warning("telegram polling: %s", e)
+            db.set_state("tg_error", str(e)[:200])
             time.sleep(10)
 
 

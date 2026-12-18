@@ -62,6 +62,8 @@ def status() -> dict:
             "composio_route": db.get_state("composio_route"),
             "composio_project_error": db.get_state("composio_project_error"),
             "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
+            "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(
+                __import__("pinbot.telegram_bot", fromlist=["owner"]).owner()), "error": db.get_state("tg_error")},
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 
