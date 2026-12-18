@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Runs from cron every 5 minutes: if main on GitHub has new commits, update and rebuild.
+# Runs from cron (every minute): if main on GitHub has new commits, update and rebuild.
 set -euo pipefail
 cd "$(dirname "$0")"
+exec 9>/tmp/pinbot-autoupdate.lock; flock -n 9 || exit 0  # skip if a rebuild is still running
 git fetch -q origin main
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
   git reset -q --hard origin/main

@@ -34,7 +34,7 @@ docker compose up -d --build
 
 # Auto-update from GitHub every 5 minutes, so code changes arrive without manual steps.
 chmod +x autoupdate.sh
-echo "*/5 * * * * root $(pwd)/autoupdate.sh" > /etc/cron.d/pinbot-autoupdate
+echo "* * * * * root $(pwd)/autoupdate.sh" > /etc/cron.d/pinbot-autoupdate
 chmod 644 /etc/cron.d/pinbot-autoupdate
 
 SECRET=$(grep ^ADMIN_SECRET .env | cut -d= -f2)
