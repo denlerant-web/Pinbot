@@ -36,38 +36,38 @@ def parse_feed(xml: str) -> list[str]:
 
 
 def collect(cfg: dict) -> int:
-    """Refresh the pool of pins to save from the RSS feeds."""
+    """Refresh the pool of pins to save from the RSS feeds. Network first, then one short write."""
     sources = (cfg.get("repins") or {}).get("sources", [])
-    added, errors = 0, []
-    with httpx.Client(headers=UA, timeout=30, follow_redirects=True) as http, db.conn() as c:
-        _table(c)
+    found, errors, resolved = [], [], {}
+    with httpx.Client(headers=UA, timeout=30, follow_redirects=True) as http:
         for src in sources:
             try:
                 if "pin.it/" in src:  # short share link: find out what it points to
                     target = str(http.get(src if src.startswith("http") else "https://" + src).url)
                     m = re.search(r"/pin/(\d{6,})", target)
                     if m:  # an example pin: save it, and take similar pins from its board and its author
-                        added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
-                                           (m.group(1), src, time.time())).rowcount
+                        found.append((m.group(1), src))
                         feeds = related_sources(http, m.group(1))
-                        db.set_state(f"repin_resolved:{src}", ", ".join(feeds) or f"pin {m.group(1)} (no board found)")
-                        for f in feeds:
-                            for pid in parse_feed(http.get(feed_url(f)).text):
-                                added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
-                                                   (pid, src, time.time())).rowcount
+                        resolved[src] = ", ".join(feeds) or f"pin {m.group(1)} (no board found)"
+                        found += [(pid, src) for f in feeds for pid in parse_feed(http.get(feed_url(f)).text)]
                         continue
                     src_path = re.sub(r"^https?://[^/]+/", "", target).split("?")[0].strip("/")
                     src_path = re.sub(r"/_?(created|saved|pins)$", "", src_path)
-                    db.set_state(f"repin_resolved:{src}", src_path)
+                    resolved[src] = src_path
                 else:
                     src_path = src
                 r = http.get(feed_url(src_path))
                 r.raise_for_status()
-                for pid in parse_feed(r.text):
-                    added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
-                                       (pid, src, time.time())).rowcount
+                found += [(pid, src) for pid in parse_feed(r.text)]
             except Exception as e:
                 errors.append(f"{src}: {str(e)[:80]}")
+    added = 0
+    with db.conn() as c:
+        _table(c)
+        for pid, src in found:
+            added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)", (pid, src, time.time())).rowcount
+    for src, val in resolved.items():
+        db.set_state(f"repin_resolved:{src}", val)
     db.set_state("repins_collect_error", "; ".join(errors)[:300])
     return added
 

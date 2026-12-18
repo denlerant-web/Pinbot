@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);
 
 
 def conn() -> sqlite3.Connection:
-    c = sqlite3.connect(DATA / "pinbot.db")
+    c = sqlite3.connect(DATA / "pinbot.db", timeout=30)  # wait for another writer instead of failing
     c.row_factory = sqlite3.Row
     c.executescript(SCHEMA)
     cols = {r[1] for r in c.execute("PRAGMA table_info(photos)")}
