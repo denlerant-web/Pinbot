@@ -46,7 +46,7 @@ def collect_all(cfg: dict | None = None) -> int:
 
 def _posts_today(c, account_id: str) -> int:
     start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
-    return c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status IN ('posted','preview') "
+    return c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' "
                      "AND created_at>=?", (account_id, start)).fetchone()[0]
 
 
