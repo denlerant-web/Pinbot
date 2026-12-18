@@ -63,4 +63,5 @@ repins:
   board_description: "Вдохновение для нейрофотосессий: образы, позы, свет"
   cross_save: true                  # accounts also save each other's pins
   sources:                          # Pinterest accounts or boards: "username", "username/board" or a pin.it link
-    - "https://pin.it/6ffVNlatV"    # from Denis, 2026-12-18
+    - "https://pin.it/6ffVNlatV"    # examples from Denis 2026-12-18: "что-то похожее" -> also their boards and authors
+    - "https://pin.it/6kbTW9jRJ"

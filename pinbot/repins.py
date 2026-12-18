@@ -46,9 +46,15 @@ def collect(cfg: dict) -> int:
                 if "pin.it/" in src:  # short share link: find out what it points to
                     target = str(http.get(src if src.startswith("http") else "https://" + src).url)
                     m = re.search(r"/pin/(\d{6,})", target)
-                    if m:  # a single pin
+                    if m:  # an example pin: save it, and take similar pins from its board and its author
                         added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
                                            (m.group(1), src, time.time())).rowcount
+                        feeds = related_sources(http, m.group(1))
+                        db.set_state(f"repin_resolved:{src}", ", ".join(feeds) or f"pin {m.group(1)} (no board found)")
+                        for f in feeds:
+                            for pid in parse_feed(http.get(feed_url(f)).text):
+                                added += c.execute("INSERT OR IGNORE INTO repin_pool VALUES(?,?,?)",
+                                                   (pid, src, time.time())).rowcount
                         continue
                     src_path = re.sub(r"^https?://[^/]+/", "", target).split("?")[0].strip("/")
                     src_path = re.sub(r"/_?(created|saved|pins)$", "", src_path)
@@ -64,6 +70,20 @@ def collect(cfg: dict) -> int:
                 errors.append(f"{src}: {str(e)[:80]}")
     db.set_state("repins_collect_error", "; ".join(errors)[:300])
     return added
+
+
+def related_sources(http: httpx.Client, pin_id: str) -> list[str]:
+    """Board and author of a public pin, read from its page: their feeds hold similar pins."""
+    html = http.get(f"https://www.pinterest.com/pin/{pin_id}/").text
+    found = []
+    m = re.search(r'"board":\{[^{}]*?"url":"/([^"/]+/[^"/]+)/"', html)
+    if m:
+        found.append(m.group(1))
+    m = re.search(r'"pinner":\{[^{}]*?"username":"([^"]+)"', html) or re.search(
+        r'"native_creator":\{[^{}]*?"username":"([^"]+)"', html)
+    if m:
+        found.append(m.group(1))
+    return list(dict.fromkeys(found))
 
 
 def _saved_today(c, account_id: str) -> int:

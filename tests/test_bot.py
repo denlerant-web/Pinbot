@@ -59,3 +59,12 @@ def test_repins(monkeypatch):
     assert r["status"] == "saved" and calls == [("PINTEREST_SAVE_PIN", {"pin_id": "555000111", "board_id": "B1"})]
     assert repins.save_one(cfg["accounts"][0], cfg)["status"] == "no_pins_to_save"  # never saves a pin twice
     assert repins.today("a1") == (1, 0)
+
+
+def test_related_sources():
+    from pinbot import repins
+    html = '{"board":{"id":"1","url":"/annaai/neuro-portraits/","name":"x"},"pinner":{"id":"2","username":"annaai"}}'
+    class H:
+        def get(self, url):
+            return type("R", (), {"text": html})()
+    assert repins.related_sources(H(), "123") == ["annaai/neuro-portraits", "annaai"]
