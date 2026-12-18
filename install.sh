@@ -31,6 +31,12 @@ mkdir -p data
 printf '%s {\n  reverse_proxy pinbot:8080\n}\n' "$DOMAIN" > Caddyfile
 
 docker compose up -d --build
+
+# Auto-update from GitHub every 5 minutes, so code changes arrive without manual steps.
+chmod +x autoupdate.sh
+echo "*/5 * * * * root $(pwd)/autoupdate.sh" > /etc/cron.d/pinbot-autoupdate
+chmod 644 /etc/cron.d/pinbot-autoupdate
+
 SECRET=$(grep ^ADMIN_SECRET .env | cut -d= -f2)
 echo
 echo "Готово. Адрес коннектора для Claude: https://$DOMAIN/$SECRET/mcp"
