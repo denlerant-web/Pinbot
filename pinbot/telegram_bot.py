@@ -20,7 +20,8 @@ API = "https://api.telegram.org/bot{token}/{method}"
 
 B_STATS, B_PAUSE, B_RESUME = "📊 Статистика", "⏸ Пауза", "▶️ Запуск"
 B_LIMIT, B_ADD, B_AB, B_DASH = "🔢 Пинов в день", "➕ Аккаунт", "🎨 A/B-тест", "🔗 Дашборд"
-KEYBOARD = {"keyboard": [[B_STATS, B_DASH], [B_PAUSE, B_RESUME], [B_LIMIT, B_AB], [B_ADD]],
+B_VIDEO = "🎬 Видео-каналы"
+KEYBOARD = {"keyboard": [[B_STATS, B_DASH], [B_PAUSE, B_RESUME], [B_LIMIT, B_AB], [B_ADD, B_VIDEO]],
             "resize_keyboard": True, "is_persistent": True}
 _waiting: dict[str, str] = {}  # what the owner's next text message answers: "limit" or "add"
 
@@ -184,7 +185,63 @@ def _toggle_ab(chat: str) -> None:
          "Итоги в «Статистике» и на дашборде." if on else "A/B-тест выключен: все пины снова с промптом на фото.", chat)
 
 
+def _video_menu(chat: str) -> None:
+    from . import videos
+    chs = videos.channels()
+    group = db.get_state("video_group_title") if db.get_state("video_group") else ""
+    _waiting[chat] = "videos"
+    send(("Слежу за каналами:\n" + "\n".join(f"• @{c}" for c in chs) if chs else "Каналов пока нет.")
+         + (f"\n\nНовые видео отправляю в группу «{group}»." if group else
+            "\n\nГруппа не подключена: добавьте меня в вашу группу, и я буду присылать туда все новые видео.")
+         + "\n\nПришлите ссылки на каналы (можно несколько, каждую с новой строки). Чтобы убрать канал, "
+           "напишите его с минусом: -имя_канала", chat)
+
+
+def _video_edit(text: str, chat: str) -> None:
+    from . import videos
+    chs = videos.channels()
+    added, removed, bad = [], [], []
+    for part in re.split(r"[\s,]+", text.strip()):
+        if not part:
+            continue
+        name = videos.channel_name(part.lstrip("-"))
+        if not name:
+            bad.append(part)
+        elif part.startswith("-"):
+            if name in chs:
+                chs.remove(name); removed.append(name)
+        elif name not in chs:
+            chs.append(name); added.append(name)
+    videos.set_channels(chs)
+    msg = []
+    if added:
+        msg.append("Добавил: " + ", ".join("@" + a for a in added) + ". Пришлю 2 последних видео с каждого, "
+                   "дальше все новые (проверка каждые 10 минут).")
+    if removed:
+        msg.append("Убрал: " + ", ".join("@" + r for r in removed))
+    if bad:
+        msg.append("Не понял: " + ", ".join(bad))
+    if not db.get_state("video_group"):
+        msg.append("Добавьте меня в группу, куда присылать видео.")
+    send("\n".join(msg) or "Ничего не изменилось.", chat)
+
+
+def _group_added(upd: dict) -> None:
+    chat, who = upd.get("chat", {}), str(upd.get("from", {}).get("id", ""))
+    status = upd.get("new_chat_member", {}).get("status")
+    if chat.get("type") not in ("group", "supergroup") or who != owner():
+        return
+    if status in ("member", "administrator"):
+        db.set_state("video_group", chat["id"]); db.set_state("video_group_title", chat.get("title", ""))
+        send(f"Группа «{chat.get('title', '')}» подключена: буду присылать туда новые видео из каналов "
+             f"(кнопка «{B_VIDEO}»).")
+    elif status in ("left", "kicked") and str(chat["id"]) == str(db.get_state("video_group")):
+        db.set_state("video_group", ""); send("Меня убрали из группы, видео больше не отправляю.")
+
+
 def handle(update: dict) -> None:
+    if "my_chat_member" in update:
+        return _group_added(update["my_chat_member"])
     if "callback_query" in update:
         q = update["callback_query"]
         chat = str(q["from"]["id"])
@@ -232,6 +289,10 @@ def handle(update: dict) -> None:
     elif text in (B_ADD, "/add"):
         _waiting[chat] = "add"
         send("Как назвать новый аккаунт? Латиницей, например second_acc.", chat)
+    elif text in (B_VIDEO, "/videos"):
+        _video_menu(chat)
+    elif _waiting.get(chat) == "videos":
+        _waiting.pop(chat); _video_edit(text, chat)
     elif _waiting.get(chat) == "limit":
         _waiting.pop(chat); _set_limit(text, chat)
     elif _waiting.get(chat) == "add":
@@ -254,7 +315,7 @@ def _loop() -> None:
         db.set_state("tg_error", f"start: {e}"[:200])
     while True:
         try:
-            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"])
+            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
             db.set_state("tg_error", "")
             for u in updates:
                 offset = u["update_id"] + 1

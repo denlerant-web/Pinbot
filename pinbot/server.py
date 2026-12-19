@@ -77,6 +77,9 @@ def status() -> dict:
                 __import__("pinbot.telegram_bot", fromlist=["owner"]).owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
                              "claim_code_set": bool(env("TG_CLAIM_CODE"))},
             "repins": _repin_status(),
+            "videos": {"channels": __import__("pinbot.videos", fromlist=["x"]).channels(),
+                       "group": db.get_state("video_group_title") if db.get_state("video_group") else None,
+                       "error": db.get_state("videos_error")},
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
             "photos_collected": photos, "accounts": accs, "recent_posts": recent}
 

@@ -88,6 +88,16 @@ def build() -> BackgroundScheduler:
         from . import telegram_bot as tg
         tg.send("🌙 Итоги дня\n\n" + tg.stats_text())
 
+    def _videos() -> None:
+        from . import videos
+        try:
+            n = videos.check()
+            if n:
+                log.info("videos sent: %s", n)
+        except Exception:
+            log.exception("videos check failed")
+
+    s.add_job(_videos, IntervalTrigger(minutes=10, jitter=60), id="videos", max_instances=1, coalesce=True)
     s.add_job(_collect_repins, IntervalTrigger(hours=6), id="repin_pool",
               next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=1))
     s.add_job(_daily_report, CronTrigger(hour=23, minute=59, timezone=tz), id="daily_report")

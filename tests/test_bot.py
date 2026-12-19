@@ -79,3 +79,27 @@ def test_night_window():
     assert pipeline.is_due(acc, dt.datetime(2026, 12, 19, 0, 5, tzinfo=tz))
     assert pipeline.is_due(acc, dt.datetime(2026, 12, 19, 9, 0, tzinfo=tz))
     assert not pipeline.is_due({**acc, "night": {}}, dt.datetime(2026, 12, 19, 3, 0, tzinfo=tz))
+
+
+def test_videos(monkeypatch):
+    from pinbot import videos
+    assert videos.channel_name("https://t.me/s/neuro_vids") == "neuro_vids"
+    assert videos.channel_name("@neuro_vids") == "neuro_vids" and videos.channel_name("t.me/neuro_vids/55") == "neuro_vids"
+    html = '''<div class="tgme_widget_message" data-post="neuro_vids/10"><div class="tgme_widget_message_text">Тренд</div>
+      <div class="tgme_widget_message_video_player"><video src="https://cdn/v10.mp4"></video>
+      <time class="message_video_duration">0:15</time></div><span class="tgme_widget_message_views">12.3K</span></div>
+      <div class="tgme_widget_message" data-post="neuro_vids/11"><div class="tgme_widget_message_text">фото</div></div>
+      <div class="tgme_widget_message" data-post="neuro_vids/12"><video src="https://cdn/v12.mp4"></video></div>'''
+    v = videos.parse_videos(html)
+    assert [x["post"] for x in v] == ["neuro_vids/10", "neuro_vids/12"] and v[0]["views"] == "12.3K" and v[0]["duration"] == "0:15"
+    sent = []
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:x")
+    from pinbot import telegram_bot as tg
+    monkeypatch.setattr(tg, "_call", lambda m, **p: sent.append((m, p)) or {})
+    monkeypatch.setattr(videos.time, "sleep", lambda s: None)
+    class R: text = html
+    monkeypatch.setattr(videos.httpx.Client, "get", lambda self, url: R())
+    db.set_state("video_group", "-100"); videos.set_channels(["neuro_vids"])
+    assert videos.check(first_run_send=1) == 1 and sent[0][0] == "sendVideo" and sent[0][1]["video"] == "https://cdn/v12.mp4"
+    assert videos.check() == 0  # nothing new
+    db.set_state("video_group", ""); videos.set_channels([])
