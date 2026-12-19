@@ -67,3 +67,12 @@ repins:
   sources:                          # Pinterest accounts or boards: "username", "username/board" or a pin.it link
     - "https://pin.it/6ffVNlatV"    # examples from Denis 2026-12-18: "что-то похожее" -> also their boards and authors
     - "https://pin.it/6kbTW9jRJ"
+
+# Telegram showcase channel -> Dzen (Denis chose Dzen 2026-12-19). The channel is picked up automatically when Denis
+# makes the control bot an admin of it; @zen_sync_bot then copies every post to Dzen. Bot button "📰 Дзен".
+showcase:
+  enabled: true                     # the bot's on/off button overrides this
+  per_day: 12                       # bot: «🔢 Пинов в день» → «дзен 20»
+  window: ["09:00", "22:00"]
+  link: "https://t.me/soulneuro_ai?start=s_dzen"
+  sources: [alisseneuro, soul_neuro]

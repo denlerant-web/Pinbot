@@ -20,7 +20,8 @@ API = "https://api.telegram.org/bot{token}/{method}"
 
 B_STATS, B_PAUSE, B_RESUME = "📊 Статистика", "⏸ Пауза", "▶️ Запуск"
 B_LIMIT, B_ADD, B_AB, B_DASH = "🔢 Пинов в день", "➕ Аккаунт", "🎨 A/B-тест", "🔗 Дашборд"
-KEYBOARD = {"keyboard": [[B_STATS, B_DASH], [B_PAUSE, B_RESUME], [B_LIMIT, B_AB], [B_ADD]],
+B_DZEN = "📰 Дзен"
+KEYBOARD = {"keyboard": [[B_STATS, B_DASH], [B_PAUSE, B_RESUME], [B_LIMIT, B_AB], [B_ADD, B_DZEN]],
             "resize_keyboard": True, "is_persistent": True}
 _waiting: dict[str, str] = {}  # what the owner's next text message answers: "limit" or "add"
 
@@ -101,6 +102,12 @@ def stats_text() -> str:
             saved, rerr = repins.today(a["id"])
             if saved or rerr:
                 lines.append(f"   сохранено чужих пинов: {saved}" + (f", ошибок {rerr}" if rerr else ""))
+    from . import showcase
+    ch = showcase.channel()
+    if ch.get("id"):
+        done, lim = showcase.today()
+        lines.append(f"📰 Витрина {('@' + ch['username']) if ch.get('username') else ch.get('title', '')} → Дзен: "
+                     f"сегодня {done} из {lim}" + ("" if showcase.settings()["enabled"] else " (выключена)"))
     week = stats.daily(7)
     if week:
         imp = sum(d["impressions"] for d in week); out = sum(d["outbound"] for d in week)
@@ -131,6 +138,10 @@ def dashboard_url() -> str:
 
 def _set_limit(text: str, chat: str) -> None:
     accs = [a["id"] for a in _accounts()]
+    d = re.fullmatch(r"\s*(?:дзен|витрина|showcase)\s+(\d{1,3})\s*", text.lower())
+    if d:
+        db.set_state("limit:showcase", min(int(d.group(1)), 100))
+        return send(f"Готово: в канал-витрину (и Дзен) будет уходить {min(int(d.group(1)), 100)} постов в день.", chat)
     m = re.fullmatch(r"\s*(?:(\S+)\s+)?(\d{1,3})\s*", text)
     if not m:
         return send("Напишите число, например 80. Для одного из аккаунтов: alice_neuro 80", chat)
@@ -184,7 +195,81 @@ def _toggle_ab(chat: str) -> None:
          "Итоги в «Статистике» и на дашборде." if on else "A/B-тест выключен: все пины снова с промптом на фото.", chat)
 
 
+DZEN_STEPS = ("Как подключить Дзен (один раз):\n"
+              "1. dzen.ru → войдите → «Создать канал», если его ещё нет.\n"
+              "2. Студия Дзена → Настройки канала → «Кросспостинг» → Telegram → скопируйте код доступа.\n"
+              "3. Добавьте @zen_sync_bot администратором в канал-витрину.\n"
+              "4. Откройте @zen_sync_bot в личке и отправьте ему код.\n"
+              "После этого каждый пост витрины сам появится в Дзене (фото + текст = статья).")
+
+
+def _dzen_menu(chat: str) -> None:
+    from . import showcase
+    ch, s = showcase.channel(), showcase.settings()
+    if not ch.get("id"):
+        return send("Канал-витрина ещё не подключён.\n\n"
+                    "1. Создайте публичный канал в Telegram (например «Промпты для нейрофото»).\n"
+                    f"2. Добавьте меня (@{db.get_state('tg_me') or 'этого бота'}) администратором с правом "
+                    "«Публикация сообщений».\nЯ сам увижу канал и напишу сюда.\n\n" + DZEN_STEPS, chat)
+    done, lim = showcase.today()
+    name = ("@" + ch["username"]) if ch.get("username") else ch.get("title", "")
+    warn = "" if ch.get("username") else ("\n⚠️ Канал закрытый: Дзен работает только с публичными каналами. "
+                                          "Сделайте его публичным в настройках канала.")
+    on = s["enabled"]
+    send(f"📰 Витрина: {name}\nАвтопостинг: {'включён' if on else 'выключен'}, {lim} постов в день "
+         f"с {s['window'][0]} до {s['window'][1]}, сегодня {done}.\nСсылка в постах: {s['link']}{warn}\n\n"
+         f"Сколько постов в день: «{B_LIMIT}» → «дзен 20».\n\n" + DZEN_STEPS, chat,
+         reply_markup={"inline_keyboard": [
+             [{"text": "🧪 Опубликовать один пост сейчас", "callback_data": "showcase:test"}],
+             [{"text": "⏸ Выключить автопостинг" if on else "▶️ Включить автопостинг",
+               "callback_data": "showcase:off" if on else "showcase:on"}]]})
+
+
+def _showcase_action(action: str, chat: str) -> None:
+    from . import showcase
+    if action == "test":
+        res = showcase.post_once(force=True)
+        if res["status"] == "posted":
+            send("✅ Пост опубликован в витрине. Если Дзен уже подключён, он появится там в течение нескольких минут "
+                 "(первый раз Дзен может проверять дольше).", chat)
+        elif res["status"] == "preview":
+            send("Публикация на сервере выключена (live: false), поэтому пост не отправлен. Вот его текст:\n\n"
+                 + res.get("caption", ""), chat)
+        else:
+            send({"no_channel": "Сначала добавьте меня администратором в канал.",
+                  "no_new_photos": "Нет фото, которые ещё не публиковались в витрине."}.get(
+                res["status"], f"Не получилось: {res.get('error') or res['status']}"), chat)
+    elif action in ("on", "off"):
+        db.set_state("showcase_on", "1" if action == "on" else "0")
+        send("▶️ Автопостинг в витрину включён." if action == "on" else "⏸ Автопостинг в витрину выключен.", chat)
+
+
+def _chat_member(upd: dict) -> None:
+    """The owner added or removed the bot as a channel admin: remember the channel as the showcase."""
+    chat, who = upd.get("chat", {}), str(upd.get("from", {}).get("id", ""))
+    if chat.get("type") != "channel" or not owner():
+        return
+    from . import showcase
+    new = upd.get("new_chat_member", {})
+    if new.get("status") == "administrator":
+        if who != owner():
+            return
+        can_post = bool(new.get("can_post_messages"))
+        showcase.remember_channel(chat, can_post)
+        name = ("@" + chat["username"]) if chat.get("username") else chat.get("title", "")
+        if not can_post:
+            return send(f"Вижу канал {name}, но у меня нет права «Публикация сообщений». Включите его в правах "
+                        "администратора.")
+        send(f"✅ Канал {name} подключён как витрина. Теперь подключите Дзен: кнопка «{B_DZEN}».")
+    elif new.get("status") in ("left", "kicked", "member", "restricted") and \
+            str(showcase.channel().get("id")) == str(chat.get("id")):
+        db.set_state("showcase_channel", "")
+        send("Меня убрали из админов канала-витрины, публикация туда остановлена.")
+
+
 def handle(update: dict) -> None:
+    if "my_chat_member" in update:
+        return _chat_member(update["my_chat_member"])
     if "callback_query" in update:
         q = update["callback_query"]
         chat = str(q["from"]["id"])
@@ -194,6 +279,8 @@ def handle(update: dict) -> None:
             pass
         if chat == owner() and q.get("data", "").startswith("ready:"):
             _finish_add(q["data"][6:], chat)
+        elif chat == owner() and q.get("data", "").startswith("showcase:"):
+            _showcase_action(q["data"][9:], chat)
         return
     msg = update.get("message") or {}
     chat, text = str(msg.get("chat", {}).get("id", "")), (msg.get("text") or "").strip()
@@ -229,6 +316,8 @@ def handle(update: dict) -> None:
         cur = ", ".join(f"{a['id']}: {__import__('pinbot.pipeline', fromlist=['x']).daily_limit(a)}" for a in _accounts())
         send(f"Сейчас: {cur}.\nСколько пинов в день? Напишите число"
              + ("" if len(_accounts()) == 1 else " с названием аккаунта, например alice_neuro 80") + ".", chat)
+    elif text in (B_DZEN, "/dzen"):
+        _waiting.pop(chat, None); _dzen_menu(chat)
     elif text in (B_ADD, "/add"):
         _waiting[chat] = "add"
         send("Как назвать новый аккаунт? Латиницей, например second_acc.", chat)
@@ -254,7 +343,7 @@ def _loop() -> None:
         db.set_state("tg_error", f"start: {e}"[:200])
     while True:
         try:
-            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"])
+            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
             db.set_state("tg_error", "")
             for u in updates:
                 offset = u["update_id"] + 1
