@@ -48,6 +48,24 @@ def _repin(acc: dict, cfg: dict, now) -> None:
                   key=f"repin:{acc['id']}", every_s=6 * 3600)
 
 
+def _showcase(now) -> None:
+    from . import showcase
+    try:
+        res = showcase.tick(now)
+    except Exception as e:
+        res = {"status": "error", "error": str(e)[:300]}
+    if not res:
+        return
+    log.info("showcase %s", {k: v for k, v in res.items() if k != "caption"})
+    from . import telegram_bot as tg
+    if res.get("status") == "error":
+        tg.notify(f"❌ Канал-витрина (Дзен): пост не опубликован.\n{(res.get('error') or '')[:500]}",
+                  key="showcase_err", every_s=3 * 3600)
+    elif res.get("status") == "no_new_photos":
+        tg.notify("📭 Канал-витрина: новые фото закончились, жду новых постов.", key="showcase_nophotos",
+                  every_s=12 * 3600)
+
+
 def _collect_repins() -> None:
     from . import repins
     try:
@@ -70,6 +88,7 @@ def build() -> BackgroundScheduler:
             if acc.get("window") and is_due(acc, now):
                 _job(acc["id"])
             _repin(acc, cfg_now, now)
+        _showcase(now)
 
     def _stats() -> None:
         try:

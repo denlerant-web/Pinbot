@@ -70,7 +70,7 @@ def rows(days: int | None = None) -> list[dict]:
                 COALESCE(m.impressions,0) impressions, COALESCE(m.saves,0) saves,
                 COALESCE(m.clicks,0) clicks, COALESCE(m.outbound,0) outbound
             FROM posts p LEFT JOIN photos ph ON ph.id=p.photo_id LEFT JOIN metrics m ON m.pin_id=p.pin_id
-            WHERE p.status='posted' AND p.created_at>=? ORDER BY p.created_at DESC""", (since,)).fetchall()
+            WHERE p.status='posted' AND p.account_id NOT LIKE 'tg:%' AND p.created_at>=? ORDER BY p.created_at DESC""", (since,)).fetchall()
     out = []
     for r in res:
         d = dict(r)
