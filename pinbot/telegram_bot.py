@@ -239,6 +239,34 @@ def _group_added(upd: dict) -> None:
         db.set_state("video_group", ""); send("Меня убрали из группы, видео больше не отправляю.")
 
 
+_video_lock = threading.Lock()
+
+
+def _publish_video(file_id: str, name: str, caption: str, chat: str) -> None:
+    """Download a video Denis sent and publish it as a video pin on every account (one video at a time)."""
+    from pathlib import Path
+    from . import video_pins
+    from .settings import DATA
+    with _video_lock:
+        try:
+            info = _call("getFile", file_id=file_id)
+            folder = DATA / "videos"; folder.mkdir(exist_ok=True)
+            path = folder / f"{int(time.time())}_{Path(info['file_path']).name}"
+            r = httpx.get(f"https://api.telegram.org/file/bot{token()}/{info['file_path']}", timeout=300)
+            r.raise_for_status(); path.write_bytes(r.content)
+        except Exception as e:
+            return send(f"Не смог скачать видео «{name}»: {str(e)[:200]}. Видео больше 20 МБ бот скачать не может.",
+                        chat)
+        lines = []
+        for acc in _accounts():
+            try:
+                pin = video_pins.publish(acc, path, caption)
+                lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
+            except Exception as e:
+                lines.append(f"❌ {acc['id']}: {str(e)[:300]}")
+        send(f"🎬 «{name}»\n" + "\n".join(lines), chat)
+
+
 def handle(update: dict) -> None:
     if "my_chat_member" in update:
         return _group_added(update["my_chat_member"])
@@ -271,6 +299,15 @@ def handle(update: dict) -> None:
         return
     if chat != owner():
         return  # strangers get no answer
+    vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
+                                .startswith("video/") else None)
+    if vid:
+        name = vid.get("file_name") or f"видео {vid.get('duration', '')} с"
+        send(f"Принял «{name}». Публикую видео-пином на все аккаунты ({len(_accounts())}), это займёт 1–3 минуты.",
+             chat)
+        threading.Thread(target=_publish_video, args=(vid["file_id"], name, msg.get("caption") or "", chat),
+                         daemon=True).start()
+        return
     if text in (B_STATS, "/stats"):
         _waiting.pop(chat, None); send(stats_text(), chat)
     elif text in (B_PAUSE, "/pause"):

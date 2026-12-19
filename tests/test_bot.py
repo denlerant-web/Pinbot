@@ -103,3 +103,21 @@ def test_videos(monkeypatch):
     assert videos.check(first_run_send=1) == 1 and sent[0][0] == "sendVideo" and sent[0][1]["video"] == "https://cdn/v12.mp4"
     assert videos.check() == 0  # nothing new
     db.set_state("video_group", ""); videos.set_channels([])
+
+
+def test_video_pin(monkeypatch, tmp_path):
+    from pinbot import video_pins, composio_publisher as cp
+    calls = []
+    def run(acc, slug, args):
+        calls.append(slug)
+        if slug == "PINTEREST_REGISTER_MEDIA":
+            return {"data": {"media_id": "m1", "upload_url": "https://up", "upload_parameters": {"key": "k"}}}
+        if slug == "PINTEREST_GET_MEDIA":
+            return {"status": "succeeded"}
+        return {"id": "pin9"}
+    monkeypatch.setattr(cp, "_run", run)
+    monkeypatch.setattr(cp, "board_id", lambda acc: "B1")
+    monkeypatch.setattr(video_pins.httpx, "post", lambda *a, **k: type("R", (), {"status_code": 204, "text": ""})())
+    f = tmp_path / "v.mp4"; f.write_bytes(b"0" * 10)
+    assert video_pins.publish({"id": "a1", "link": "https://t.me/x"}, f, "") == "pin9"
+    assert calls == ["PINTEREST_REGISTER_MEDIA", "PINTEREST_GET_MEDIA", "PINTEREST_CREATE_PIN"]
