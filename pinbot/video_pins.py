@@ -72,3 +72,33 @@ def publish(acc: dict, path: Path, caption: str = "") -> str:
         c.execute("INSERT INTO video_pins(account_id,file,pin_id,created_at) VALUES(?,?,?,?)",
                   (acc["id"], path.name, str(pin_id), time.time()))
     return str(pin_id)
+
+
+def run_queue(cfg: dict) -> None:
+    """Publish videos listed in config `video_queue` (url + caption) on every account, one video per run."""
+    from . import telegram_bot as tg
+    for item in cfg.get("video_queue") or []:
+        name = item["url"].rsplit("/", 1)[-1]
+        todo = [a for a in cfg["accounts"] if db.get_state(f"video_done:{name}:{a['id']}") is None]
+        if not todo:
+            continue
+        from .settings import DATA
+        folder = DATA / "videos"; folder.mkdir(exist_ok=True)
+        path = folder / name
+        if not path.exists():
+            r = httpx.get(item["url"], timeout=300, follow_redirects=True)
+            r.raise_for_status(); path.write_bytes(r.content)
+        lines = []
+        for acc in todo:
+            try:
+                pin = publish(acc, path, item.get("caption", ""))
+                db.set_state(f"video_done:{name}:{acc['id']}", pin)
+                lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
+            except Exception as e:
+                tries = int(db.get_state(f"video_try:{name}:{acc['id']}") or 0) + 1
+                db.set_state(f"video_try:{name}:{acc['id']}", tries)
+                if tries >= 3:  # give up after 3 attempts, do not retry forever
+                    db.set_state(f"video_done:{name}:{acc['id']}", "error")
+                lines.append(f"❌ {acc['id']}: {str(e)[:300]}")
+        tg.send(f"🎬 Видео «{item.get('caption', name).splitlines()[0][:60]}»\n" + "\n".join(lines))
+        return

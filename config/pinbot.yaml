@@ -67,3 +67,11 @@ repins:
   sources:                          # Pinterest accounts or boards: "username", "username/board" or a pin.it link
     - "https://pin.it/6ffVNlatV"    # examples from Denis 2026-12-18: "что-то похожее" -> also their boards and authors
     - "https://pin.it/6kbTW9jRJ"
+
+# Videos Denis asked to publish on every account (2026-12-19). Each one goes out once per account.
+video_queue:
+  - {url: "https://raw.githubusercontent.com/denlerant-web/Pinbot/media-tmp/v1.mp4", caption: "Новогоднее нейровидео: полёт над зимним лесом"}
+  - {url: "https://raw.githubusercontent.com/denlerant-web/Pinbot/media-tmp/v2.mp4", caption: "Новогоднее нейровидео с малышом"}
+  - {url: "https://raw.githubusercontent.com/denlerant-web/Pinbot/media-tmp/v3.mp4", caption: "Новогоднее нейровидео: дети в снегу"}
+  - {url: "https://raw.githubusercontent.com/denlerant-web/Pinbot/media-tmp/v4.mp4", caption: "Новогоднее нейровидео: окошко-сердечко"}
+  - {url: "https://raw.githubusercontent.com/denlerant-web/Pinbot/media-tmp/v5.mov", caption: "Новогоднее нейровидео: окошко-сердечко и ягнёнок"}
