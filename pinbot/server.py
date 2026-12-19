@@ -77,6 +77,10 @@ def status() -> dict:
                 __import__("pinbot.telegram_bot", fromlist=["owner"]).owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
                              "claim_code_set": bool(env("TG_CLAIM_CODE"))},
             "repins": _repin_status(),
+            "video_queue": {"error": db.get_state("video_queue_error"), "items": {
+                r[0]: r[1] for r in db.conn().execute(
+                    "SELECT key,value FROM state WHERE key LIKE 'video_done:%' OR key LIKE 'video_err:%' "
+                    "OR key LIKE 'video_try:%' ORDER BY key")}},
             "videos": {"channels": __import__("pinbot.videos", fromlist=["x"]).channels(),
                        "group": db.get_state("video_group_title") if db.get_state("video_group") else None,
                        "error": db.get_state("videos_error")},

@@ -100,5 +100,6 @@ def run_queue(cfg: dict) -> None:
                 if tries >= 3:  # give up after 3 attempts, do not retry forever
                     db.set_state(f"video_done:{name}:{acc['id']}", "error")
                 lines.append(f"❌ {acc['id']}: {str(e)[:300]}")
+                db.set_state(f"video_err:{name}:{acc['id']}", str(e)[:300])
         tg.send(f"🎬 Видео «{item.get('caption', name).splitlines()[0][:60]}»\n" + "\n".join(lines))
         return

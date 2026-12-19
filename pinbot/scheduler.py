@@ -101,8 +101,10 @@ def build() -> BackgroundScheduler:
         from . import video_pins
         try:
             video_pins.run_queue(load_config())
-        except Exception:
+            db.set_state("video_queue_error", "")
+        except Exception as e:
             log.exception("video queue failed")
+            db.set_state("video_queue_error", f"{type(e).__name__}: {str(e)[:250]}")
 
     s.add_job(_video_queue, IntervalTrigger(minutes=2), id="video_queue", max_instances=1, coalesce=True)
     s.add_job(_videos, IntervalTrigger(minutes=10, jitter=60), id="videos", max_instances=1, coalesce=True)
