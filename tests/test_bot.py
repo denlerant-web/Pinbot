@@ -132,3 +132,14 @@ def test_cooldown_blocks_posting():
     db.set_state("cooldown:cd1", _t.time() + 3600)
     assert not pipeline.is_due(acc, now)
     db.set_state("cooldown:cd1", 0)
+
+
+def test_hard_cap_ramp():
+    import datetime as dt
+    from pinbot import pipeline
+    acc = {"id": "hc1", "hard_cap": {"start": 30, "from": "2026-12-20", "hold_days": 7, "step": 10, "every_days": 3, "max": 100}}
+    d = lambda s: dt.date.fromisoformat(s)
+    assert pipeline.hard_cap(acc, d("2026-12-20")) == 30 and pipeline.hard_cap(acc, d("2026-12-26")) == 30
+    assert pipeline.hard_cap(acc, d("2026-12-27")) == 40 and pipeline.hard_cap(acc, d("2026-12-30")) == 50
+    assert pipeline.hard_cap(acc, d("2027-03-01")) == 100
+    assert pipeline.hard_cap({"id": "x", "hard_cap": 12}) == 12

@@ -58,7 +58,23 @@ def daily_limit(acc: dict) -> int:
     """max_per_day, reached gradually: ramp.start pins on day 1, +ramp.step every day. `hard_cap` in the tracked
     config wins over everything, including limits set in the bot (used after a Pinterest block)."""
     limit = _daily_limit(acc)
-    return min(limit, int(acc["hard_cap"])) if "hard_cap" in acc else limit
+    return min(limit, hard_cap(acc)) if "hard_cap" in acc else limit
+
+
+def hard_cap(acc: dict, today: dt.date | None = None) -> int:
+    """hard_cap: 30, or a slow ramp after a Pinterest block:
+    {start: 30, from: "2026-12-20", hold_days: 7, step: 10, every_days: 3, max: 100}.
+    A new block restarts the ramp from that day (state cap_from:<account>)."""
+    cap = acc["hard_cap"]
+    if not isinstance(cap, dict):
+        return int(cap)
+    today = today or dt.date.today()
+    if not (db.get_state(f"cap_from:{acc['id']}") or cap.get("from")):  # e.g. an account added in the bot
+        db.set_state(f"cap_from:{acc['id']}", today.isoformat())
+    start = dt.date.fromisoformat(db.get_state(f"cap_from:{acc['id']}") or cap["from"])
+    days = (today - start).days - cap.get("hold_days", 7)
+    steps = days // cap.get("every_days", 3) + 1 if days >= 0 else 0
+    return int(min(cap.get("max", 100), cap["start"] + steps * cap.get("step", 10)))
 
 
 def _daily_limit(acc: dict) -> int:
@@ -202,6 +218,7 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
             result["error"] = error
             if re.search(r"hit a block|rate limit|combat spam", error, re.I):  # Pinterest anti-spam: rest a day
                 db.set_state(f"cooldown:{account_id}", time.time() + 24 * 3600)
+                db.set_state(f"cap_from:{account_id}", dt.date.today().isoformat())  # slow ramp starts again
                 result["cooldown"] = True
     with db.conn() as c:
         c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"
