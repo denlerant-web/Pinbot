@@ -17,7 +17,10 @@ def _job(account_id: str) -> None:
     res = run_once(account_id)
     log.info("post %s", res)
     from . import telegram_bot as tg
-    if res.get("status") == "error":
+    if res.get("cooldown"):
+        tg.notify(f"🛑 {account_id}: Pinterest включил антиспам-блок. Аккаунт отдыхает 24 часа, потом продолжит "
+                  f"с пониженным лимитом.", key=f"cooldown:{account_id}", every_s=12 * 3600)
+    elif res.get("status") == "error":
         tg.notify(f"❌ {account_id}: пин не опубликован.\n{res.get('error', '')[:600]}",
                   key=f"err:{account_id}:{res.get('error', '')[:40]}")
     elif res.get("status") == "no_new_photos":
@@ -35,6 +38,9 @@ def _collect() -> None:
 def _repin(acc: dict, cfg: dict, now) -> None:
     from . import repins
     per_day = acc.get("repins_per_day", (cfg.get("repins") or {}).get("per_day", 0))
+    import time as _time
+    if float(db.get_state(f"cooldown:{acc['id']}") or 0) > _time.time():
+        return
     if not acc.get("window") or db.get_state("paused") == "1" or not repins.is_due(acc, per_day, now):
         return
     try:

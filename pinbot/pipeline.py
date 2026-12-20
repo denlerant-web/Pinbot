@@ -1,5 +1,6 @@
 """One full posting step for an account: pick photo -> texts -> overlay -> publish (or preview)."""
 import datetime as dt
+import re
 import time
 from pathlib import Path
 
@@ -87,6 +88,8 @@ def _since(c, account_id: str, ts: float) -> int:
 def is_due(acc: dict, now: dt.datetime) -> bool:
     """Spread the daily limit evenly over the active hours (window: ["08:00", "23:30"]), and `night.per_night`
     pins over the night window (night: {window: ["00:00", "08:00"], per_night: 18})."""
+    if float(db.get_state(f"cooldown:{acc['id']}") or 0) > time.time():
+        return False
     plans = [(acc["window"], daily_limit(acc))]
     if night_count(acc):
         plans.append((acc["night"].get("window", ["00:00", "08:00"]), night_count(acc)))
@@ -197,6 +200,9 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
         except Exception as e:  # keep the error in the log, the scheduler continues
             status, error = "error", str(e)[:500]
             result["error"] = error
+            if re.search(r"hit a block|rate limit|combat spam", error, re.I):  # Pinterest anti-spam: rest a day
+                db.set_state(f"cooldown:{account_id}", time.time() + 24 * 3600)
+                result["cooldown"] = True
     with db.conn() as c:
         c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"
                   "error,created_at,variant,board,format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",

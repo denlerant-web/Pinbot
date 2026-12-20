@@ -121,3 +121,14 @@ def test_video_pin(monkeypatch, tmp_path):
     f = tmp_path / "v.mp4"; f.write_bytes(b"0" * 10)
     assert video_pins.publish({"id": "a1", "link": "https://t.me/x"}, f, "") == "pin9"
     assert calls == ["PINTEREST_REGISTER_MEDIA", "PINTEREST_GET_MEDIA", "PINTEREST_CREATE_PIN"]
+
+
+def test_cooldown_blocks_posting():
+    import datetime as dt, time as _t, zoneinfo
+    from pinbot import pipeline
+    acc = {"id": "cd1", "max_per_day": 100, "window": ["00:00", "23:59"]}
+    now = dt.datetime(2026, 12, 20, 12, 0, tzinfo=zoneinfo.ZoneInfo("Europe/Moscow"))
+    assert pipeline.is_due(acc, now)
+    db.set_state("cooldown:cd1", _t.time() + 3600)
+    assert not pipeline.is_due(acc, now)
+    db.set_state("cooldown:cd1", 0)
