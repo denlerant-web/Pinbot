@@ -22,7 +22,9 @@ accounts:
     # A/B-тест оформления: prompt = промпт на картинке, hook = «Нейрофото» + призыв, промпт не пишется.
     # Числа — доли. hook: 0 = выключено.
     sources: [alisseneuro]
-    night: {window: ["00:00", "07:59"], per_night: 18}  # Denis 2026-12-18: 15-20 pins at night too
+    night: {window: ["00:00", "07:59"], per_night: 0}  # was 18; off after the Pinterest block 2026-12-20
+    hard_cap: 30                    # 2026-12-20 Pinterest block: Denis asked to slow down (was 100/day)
+    repins_per_day: 5
     format_test: {"9:16": 1, "2:3": 1}  # A/B test of the pin format, Denis asked 2026-12-18
     ab_test: {prompt: 4, h1: 1, h2: 1, h3: 1, h4: 1}  # half the pins: old style, half: 4 AI-photo headlines
     # Тематические доски: пин попадает в первую доску, чьё слово есть в промпте; иначе — в board выше.
@@ -56,11 +58,13 @@ new_account:
   link: "https://t.me/soulneuro_ai?start=s_adelpin"
   sources: [soul_neuro]
   max_per_day: 15
-  night: {window: ["00:00", "07:59"], per_night: 6}   # a fresh account: fewer at night
+  night: {window: ["00:00", "07:59"], per_night: 0}   # off after the Pinterest block 2026-12-20
+  hard_cap: 8
+  repins_per_day: 3
 
 # Saving other people's pins (Denis asked 2026-12-18): spread over the posting window.
 repins:
-  per_day: 15                       # per account; an account can set repins_per_day
+  per_day: 5                        # per account (was 15 before the 2026-12-20 block); an account can set repins_per_day
   board: "Идеи для нейрофото"
   board_description: "Вдохновение для нейрофотосессий: образы, позы, свет"
   cross_save: true                  # accounts also save each other's pins

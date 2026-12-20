@@ -54,7 +54,13 @@ def _posts_today(c, account_id: str) -> int:
 
 
 def daily_limit(acc: dict) -> int:
-    """max_per_day, reached gradually: ramp.start pins on day 1, +ramp.step every day."""
+    """max_per_day, reached gradually: ramp.start pins on day 1, +ramp.step every day. `hard_cap` in the tracked
+    config wins over everything, including limits set in the bot (used after a Pinterest block)."""
+    limit = _daily_limit(acc)
+    return min(limit, int(acc["hard_cap"])) if "hard_cap" in acc else limit
+
+
+def _daily_limit(acc: dict) -> int:
     if "limit_override" in acc:
         return acc["limit_override"]
     target = acc.get("max_per_day", 3)
