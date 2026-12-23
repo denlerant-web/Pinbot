@@ -8,6 +8,55 @@
 *{box-sizing:border-box}body{margin:0;color:var(--text);background:var(--bg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:660px;margin:auto;padding:18px 16px calc(28px + env(safe-area-inset-bottom))}h1,h2,p{margin:0}header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}h1{font-size:26px;letter-spacing:-.8px}h2{font-size:17px}small,.note{font-size:13px;color:var(--muted)}button,select{font:inherit;cursor:pointer;border:none;background:var(--surface);color:inherit;border-radius:13px;min-height:44px;padding:0 12px}button:active{opacity:.7}select{font-size:16px;flex:1;min-width:0}header button{width:44px;font-size:23px}#periods{display:flex;border:1px solid var(--line);border-radius:14px;overflow:hidden}#periods button{padding:0 11px;background:transparent;font-size:14px;font-weight:600}#periods button[aria-pressed=true]{color:var(--ink);background:var(--text)}.filter{margin:19px 0 12px}
 section,.box{border-radius:20px;padding:16px;background:var(--surface)}.hero{background:linear-gradient(125deg,#801a3b,#be2441 65%,#d9444a);color:white;overflow:hidden}.hero small{color:#ffe7eb}.hero b{display:block;font-size:38px;letter-spacing:-1px;line-height:1.13;margin:6px 0}.hero .badge{background:#ffffff21;padding:6px 10px;border-radius:16px;font-size:13px}.spark{display:flex;align-items:flex-end;gap:4px;height:80px;margin:12px 0 5px}.col{flex:1;display:grid;align-content:end;height:100%;border-bottom:1px solid #ffffff50}.bar{background:#fff;border-radius:4px 4px 0 0}.empty{background:#ffffff45;height:2px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:10px 0}.box{padding:13px 15px;border-radius:16px}.box strong{display:block;font-size:24px;letter-spacing:-.5px}.note{margin:12px 3px}.results{margin:18px 0 10px}.results select{flex:none;font-size:14px;max-width:51%}.card{padding:13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.card:first-child{padding-top:0}.card:last-child{padding-bottom:0;border-bottom:none}.card a,.card b{display:block;color:inherit;text-decoration:none;font-weight:600;margin:4px 0}.card a:after{content:" ›";color:var(--red)}.metrics{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:13px}.metrics strong{color:var(--text)}#more{width:100%;margin-top:8px;color:var(--red)}#notice{padding:20px;margin-top:18px;background:var(--surface);border-radius:18px}#alert{color:var(--red)}#updated{margin-top:18px}.legend{font-size:12px;color:#ffe7eb;margin-top:6px}
+
+[hidden]{display:none!important}
+main{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:660px;display:grid;grid-template-columns:repeat(5,1fr);background:var(--surface);padding:7px 4px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line);z-index:3}
+nav button{font-size:11px;display:grid;justify-items:center;gap:4px;padding:5px 0;min-width:0;font-weight:600;color:var(--muted)}
+nav button[aria-current=true],.active{color:var(--red);background:var(--soft)}
+svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+#filterbar{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 44px;gap:7px;margin:17px 0 10px}
+#filterbar select{font-size:14px;font-weight:600;padding:0 6px}
+#filters{margin:8px 0;display:grid;gap:8px;padding:12px}
+#filters select,input{width:100%;min-width:0;min-height:44px;background:var(--bg);color:inherit;font-size:16px;border:0;border-radius:10px;padding:8px}
+#filters input[type=checkbox]{width:19px;min-height:19px;accent-color:var(--red);vertical-align:middle}
+#clips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px;margin-top:12px}
+.tile{border-radius:17px;background:var(--surface);position:relative;overflow:hidden}
+.tile>button:first-child{width:100%;padding:0;text-align:left;display:block}
+.cover{position:relative;display:flex;align-items:center;justify-content:center;aspect-ratio:4/5;color:white;background:linear-gradient(140deg,#382c58,#723546 65%,#281c31);overflow:hidden}
+.cover img,.shade{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.shade{background:linear-gradient(#12131e70,transparent 35%,transparent 55%,#090915dc)}
+.cover>.play{position:relative;border-radius:50%;background:#0005;border:1px solid #fff9;padding:9px;display:flex}
+.play svg{width:17px;height:17px;fill:white}
+.duration,.rating,.views,.saved{position:absolute;z-index:1}
+.rating{top:10px;left:9px;background:#a61942ed;color:white;padding:3px 7px;border-radius:8px;font-size:12px;font-weight:700}
+.views{bottom:9px;left:10px;font-weight:650;font-size:14px}
+.views svg{width:15px;margin-right:4px}
+.duration{bottom:11px;right:9px;font-size:12px}
+.saved{right:1px;top:1px;width:44px;color:white;background:transparent;filter:drop-shadow(0 1px 3px #0007)}
+.saved[aria-pressed=true] svg{fill:white}
+.info{padding:10px;font-size:13px}
+.info b,.info small,.trim{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.info small{font-size:12px;margin:3px 0}
+.speed{color:var(--red);font-weight:600;font-size:12px}
+.soft{color:var(--red);background:var(--soft);font-weight:600}
+#next,.wide{width:100%;margin-top:12px}
+dialog{background:var(--surface);color:var(--text);border:0;border-radius:22px 22px 0 0;width:min(100%,600px);max-width:100%;padding:14px 16px calc(22px + env(safe-area-inset-bottom));margin:auto auto 0;max-height:92dvh;overflow:auto;overscroll-behavior:contain}
+dialog::backdrop{background:#0b0d19a8}
+dialog video{display:block;width:100%;max-height:43dvh;background:#101014;border-radius:15px;margin:8px 0}
+dialog p,details{overflow-wrap:anywhere;margin:12px 0}
+dialog .row button{flex:1;padding:0 6px;font-size:14px}
+a{color:var(--red);text-decoration:none}
+.source{display:flex;justify-content:space-between;align-items:center;min-height:46px;gap:8px;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+.source small{flex-shrink:0}
+#prefs section{margin-top:12px}
+#prefs input{flex:1}
+#prefs button{color:var(--red)}
+#prefs h2{margin-bottom:10px}
+#prefs .source button{font-size:13px;padding:4px}
+#toast{position:fixed;bottom:95px;left:50%;transform:translateX(-50%);width:max-content;max-width:86%;background:var(--text);color:var(--ink);border-radius:15px;padding:10px 15px;z-index:10}
+@media(min-width:570px){#clips{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:350px){main{padding-left:10px;padding-right:10px}.views{font-size:12px}.duration{font-size:11px}.info{padding:8px}.rating{left:6px}.cover{aspect-ratio:3/4}nav button{font-size:10px}}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
 <script defer src="/mini/app.js"></script>
@@ -24,4 +73,24 @@ section,.box{border-radius:20px;padding:16px;background:var(--surface)}.hero{bac
 <p class="note">Период отбирает пины по дате публикации. Цифры накопительные. Прочерк означает, что Pinterest ещё не передал данные.</p>
 <div class="row results"><h2>Результаты</h2><select id="sort" aria-label="Группировка"><option value="best">Топ пинов</option><option value="new">Новые пины</option><option value="board">Доски</option><option value="variant">A/B-тест</option><option value="format">Форматы</option></select></div>
 <section id="list"></section><button hidden id="more">Показать ещё</button>
-<p class="note" id="updated"></p></div></main></body></html>
+<p class="note" id="updated"></p></div><div id="feed" hidden>
+<div id="filterbar">
+<select id="order" aria-label="Сортировка"><option value="ratio">Виральность</option><option value="views">Просмотры</option><option value="rate">Рост в час</option><option value="published">Сначала новые</option><option value="copies">Число каналов</option></select>
+<select id="range" aria-label="Период"><option value="1">За сутки</option><option value="7" selected>За неделю</option><option value="30">За месяц</option><option value="0">Весь архив</option></select>
+<button id="tune" aria-label="Фильтры" aria-expanded="false"></button></div>
+<section id="filters" hidden>
+<input id="search" type="search" placeholder="Поиск по тексту и каналу" aria-label="Поиск">
+<select id="channel" aria-label="Канал"></select>
+<select id="length" aria-label="Длительность"><option value="all">Любая длина</option><option value="15">До 15 секунд</option><option value="60">От 16 до 60 секунд</option><option value="long">Дольше минуты</option></select>
+<label><input type="checkbox" id="unused"> Скрыть использованные</label>
+<button id="reset" class="soft">Сбросить фильтры</button></section>
+<div class="row"><small id="found"></small><small id="stamp"></small></div>
+<p class="note" id="partial" hidden>Часть каналов не ответила. Сохранены последние данные.</p>
+<div id="clips"></div><p class="note" id="nothing"></p><button id="next" hidden>Показать ещё</button>
+<details class="note"><summary>Как считаются показатели</summary><p>На карточке показан лучший пост по выбранной сортировке. Просмотры разных постов не складываются. Время указано по вашему устройству.</p>
+<p>Множитель сравнивает просмотры с медианой последних 30 других видеопостов канала за месяц. Для расчёта нужно хотя бы пять. Возраст постов может отличаться.</p>
+<p>Скорость — примерный прирост в пересчёте на час между двумя замерами. Telegram округляет просмотры. Прочерк означает, что данных пока мало или пост вышел из публичной ленты.</p></details>
+</div>
+<div id="prefs" hidden></div>
+<nav id="tabs" aria-label="Разделы" hidden></nav>
+<dialog id="detail"></dialog><div id="toast" role="status" hidden></div></main></body></html>

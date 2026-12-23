@@ -123,3 +123,23 @@ def test_real_zero_survives_partial_update(local, monkeypatch):
     raw["pin_click"] = 1
     stats.refresh()
     assert stats.report()["published_7d"]["saves"] == 0
+
+
+def test_feed_authorization(local,monkeypatch):
+    from pinbot import server, videos
+    from starlette.testclient import TestClient
+    client=TestClient(server.mcp.streamable_http_app(streamable_http_path="/mcp",host="0.0.0.0"))
+    headers={"X-Telegram-Init-Data":signed()}
+    url="/mini/trends"
+    change={"id":"@publicchannel","action":"channel","value":True}
+    for bad in ["", signed(age=1600), signed(43)]:
+        assert client.post(url,headers={"X-Telegram-Init-Data":bad},json=change).status_code==403
+    assert not videos.channels()
+    assert client.post(url,headers=headers,json=change).status_code==200
+    assert client.post(url,headers=headers,json=dict(change,action="post")).status_code==400
+    assert client.post(url,headers=headers,content="x"*2000).status_code==400
+    assert client.post(url,headers=headers).json()["channels"]==["publicchannel"]
+    sent=[]
+    monkeypatch.setattr(tg,"_call",lambda m,**kw:sent.append(kw))
+    tg._command("42","/trends")
+    assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"].endswith("?tab=trends")

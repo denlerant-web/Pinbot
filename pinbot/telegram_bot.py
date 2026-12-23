@@ -376,6 +376,16 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
                 lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
             except Exception:
                 lines.append(f"❌ {acc['id']} · проверьте доску перед повтором")
+        if any(line.startswith("✅") for line in lines):
+            try:
+                from . import trends
+                signature = trends.sample(r.content[trends.START:trends.END])
+                if signature:
+                    with db.conn() as c:
+                        trends.setup(c)
+                        c.execute("UPDATE clips SET used=1 WHERE fingerprint=?", (signature,))
+            except Exception:
+                log.warning("Could not match published clip")
         send(f"🎬 «{name}»\n" + "\n".join(lines), chat)
 
 
@@ -397,6 +407,8 @@ def _settings(chat: str) -> None:
     markup = _inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
                      [(B_VIDEO, "ui:videos"), switch],
                      [(B_HELP, "ui:help"), (B_HOME, "ui:home")])
+    if dashboard_url().startswith("https://"):
+        markup["inline_keyboard"].insert(0,[{"text":"🔥 Видеотренды","web_app":{"url":dashboard_url()+"?tab=trends"}}])
     markup["inline_keyboard"].insert(0, [_dashboard_button()])
     send("⚙️ Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
          "A/B-тест меняет оформление пинов для всех аккаунтов.", chat, reply_markup=markup)
@@ -496,6 +508,10 @@ def _command(chat, text):
         pause = text in (B_PAUSE, "/pause")
         db.set_state("paused", "1" if pause else "0")
         send(_mode() + "\nИзменение касается расписания всех аккаунтов.", chat)
+    elif text == "/trends" and dashboard_url().startswith("https://"):
+        send("Видео из ваших каналов · просмотры, рост и избранное", chat,
+             reply_markup={"inline_keyboard":[[{"text":"🔥 Видеотренды",
+                                                "web_app":{"url":dashboard_url()+"?tab=trends"}}]]})
     elif text in (B_DASH, "/dashboard"):
         if not env("PUBLIC_BASE_URL").startswith("https://"):
             return send("Защищённая ссылка пока недоступна.", chat)

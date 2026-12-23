@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
 
-from . import db, pinterest, scheduler, miniapp
+from . import db, pinterest, scheduler, miniapp, trends
 from .pipeline import collect_all, run_once
 from .settings import api_base, dry_run, env, load_config
 
@@ -91,7 +91,7 @@ def status() -> dict:
                              "claim_code_set": bool(env("TG_CLAIM_CODE")), **telegram_bot.diagnostics()},
             "repins": _repin_status(),
             "video_queue": {"error": db.get_state("video_queue_error"), "items": _video_status()},
-            "videos": {"channels": __import__("pinbot.videos", fromlist=["x"]).channels(),
+            "videos": {"feed": trends.summary(), "channels": __import__("pinbot.videos", fromlist=["x"]).channels(),
                        "group": db.get_state("video_group_title") if db.get_state("video_group") else None,
                        "error": db.get_state("videos_error")},
             "dry_run": dry_run(), "paused": db.get_state("paused") == "1",
@@ -297,6 +297,7 @@ async def oauth_callback(request: Request):
 mcp.custom_route("/mini", methods=["GET"])(miniapp.page)
 mcp.custom_route("/mini/app.js", methods=["GET"])(miniapp.script)
 mcp.custom_route("/mini/data", methods=["POST"])(miniapp.data)
+mcp.custom_route("/mini/trends", methods=["POST"])(miniapp.feed)
 
 
 @mcp.custom_route("/" + SECRET + "/dashboard", methods=["GET"])
