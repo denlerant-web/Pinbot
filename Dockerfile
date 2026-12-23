@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-co
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: imageio-ffmpeg==0.6.0
 COPY . .
 ENV PINBOT_HOME=/app
 VOLUME /app/data

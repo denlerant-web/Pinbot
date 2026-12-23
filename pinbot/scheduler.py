@@ -103,6 +103,14 @@ def build() -> BackgroundScheduler:
         except Exception:
             log.exception("videos check failed")
 
+    def _warm_feed():
+        from . import videos
+        if not db.get_state("trend_updated"):
+            videos.check(index_only=True)
+
+    s.add_job(_warm_feed, "date", run_date=datetime.datetime.now(datetime.timezone.utc)
+              + datetime.timedelta(seconds=12), id="warm_feed")
+
     def _video_queue() -> None:
         from . import video_pins
         try:
