@@ -43,9 +43,23 @@ def _repin_status() -> dict:
     return {"pool": pool, "collect_error": db.get_state("repins_collect_error"), "resolved": resolved, "last": last}
 
 
+def _video_status() -> dict:
+    # Preserve attempt history in SQLite. A successful retry resolves the earlier error.
+    with db.conn() as c:
+        items = dict(c.execute("SELECT key,value FROM state WHERE key LIKE 'video_done:%' "
+                               "OR key LIKE 'video_err:%' OR key LIKE 'video_try:%' ORDER BY key"))
+    for key, value in list(items.items()):
+        if key.startswith("video_done:") and value and value != "error":
+            suffix = key.removeprefix("video_done:")
+            items.pop("video_err:" + suffix, None)
+            items.pop("video_try:" + suffix, None)
+    return items
+
+
 @mcp.tool()
 def status() -> dict:
     """Overall state: mode, accounts and whether they are connected, today's posts, last errors."""
+    from . import telegram_bot
     with db.conn() as c:
         recent = [dict(r) for r in c.execute(
             "SELECT account_id,status,title,pin_id,error,datetime(created_at,'unixepoch') AS at "
@@ -73,14 +87,10 @@ def status() -> dict:
             "composio_route": db.get_state("composio_route"),
             "composio_project_error": db.get_state("composio_project_error"),
             "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
-            "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(
-                __import__("pinbot.telegram_bot", fromlist=["owner"]).owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
-                             "claim_code_set": bool(env("TG_CLAIM_CODE"))},
+            "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(telegram_bot.owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
+                             "claim_code_set": bool(env("TG_CLAIM_CODE")), **telegram_bot.diagnostics()},
             "repins": _repin_status(),
-            "video_queue": {"error": db.get_state("video_queue_error"), "items": {
-                r[0]: r[1] for r in db.conn().execute(
-                    "SELECT key,value FROM state WHERE key LIKE 'video_done:%' OR key LIKE 'video_err:%' "
-                    "OR key LIKE 'video_try:%' ORDER BY key")}},
+            "video_queue": {"error": db.get_state("video_queue_error"), "items": _video_status()},
             "videos": {"channels": __import__("pinbot.videos", fromlist=["x"]).channels(),
                        "group": db.get_state("video_group_title") if db.get_state("video_group") else None,
                        "error": db.get_state("videos_error")},

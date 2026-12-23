@@ -4,6 +4,9 @@ Token and claim code live only in .env on the server (bash set-bot.sh). The bot 
 owner who opened it with /start <claim code>. A new claim code (running set-bot.sh again) resets the owner.
 """
 import datetime as dt
+import hmac
+import secrets
+from zoneinfo import ZoneInfo
 import json
 import logging
 import re
@@ -13,7 +16,7 @@ import time
 import httpx
 
 from . import db
-from .settings import env, load_config
+from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -21,9 +24,24 @@ API = "https://api.telegram.org/bot{token}/{method}"
 B_STATS, B_PAUSE, B_RESUME = "📊 Статистика", "⏸ Пауза", "▶️ Запуск"
 B_LIMIT, B_ADD, B_AB, B_DASH = "🔢 Пинов в день", "➕ Аккаунт", "🎨 A/B-тест", "🔗 Дашборд"
 B_VIDEO = "🎬 Видео-каналы"
-KEYBOARD = {"keyboard": [[B_STATS, B_DASH], [B_PAUSE, B_RESUME], [B_LIMIT, B_AB], [B_ADD, B_VIDEO]],
-            "resize_keyboard": True, "is_persistent": True}
-_waiting: dict[str, str] = {}  # what the owner's next text message answers: "limit" or "add"
+B_HOME, B_CANCEL, B_PLAN, B_HELP = "🏠 Обзор", "Отмена", "🗓 Расписание", "💬 Помощь"
+B_SETTINGS, B_POSTS = "⚙️ Настройки", "📌 Пины"
+_waiting: dict[str, str] = {}
+_pending: dict[str, tuple] = {}
+
+
+def _keyboard(chat):
+    if chat in _waiting:
+        keys = [[B_CANCEL, B_HOME]]
+    else:
+        switch = B_RESUME if db.get_state("paused") == "1" else B_PAUSE
+        keys = [[B_HOME, B_STATS], [B_PLAN, switch], [B_POSTS, B_SETTINGS]]
+    return {"keyboard": keys, "resize_keyboard": True, "is_persistent": True}
+
+
+def _inline(*rows):
+    return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in row]
+                                for row in rows]}
 
 
 def token() -> str:
@@ -45,7 +63,10 @@ def owner() -> str:
         o = json.loads(raw)
     except ValueError:
         return ""
-    return str(o.get("id", "")) if o.get("code") == env("TG_CLAIM_CODE").strip() else ""
+    code = env("TG_CLAIM_CODE").strip()
+    if not code or not isinstance(o, dict) or o.get("code") != code:
+        return ""
+    return str(o.get("id") or "")
 
 
 def send(text: str, chat: str | None = None, **extra) -> None:
@@ -53,10 +74,19 @@ def send(text: str, chat: str | None = None, **extra) -> None:
     if not (token() and chat):
         return
     try:
-        _call("sendMessage", chat_id=chat, text=text[:4000], disable_web_page_preview=True,
-              reply_markup=extra.pop("reply_markup", KEYBOARD), **extra)
-    except Exception:
-        log.exception("telegram send failed")
+        markup = extra.pop("reply_markup", None) or _keyboard(chat)
+        while text:
+            part = text[:3900]
+            cut = part.rfind("\n") if len(text) > 3900 else -1
+            if cut > 1600:
+                part = part[:cut]
+            text = text[len(part):].lstrip("\n")
+            _call("sendMessage", chat_id=chat, text=part, disable_web_page_preview=True,
+                  reply_markup=markup, **extra)
+        db.set_state("tg_send_error", "")
+    except Exception as exc:
+        log.warning("telegram send failed: %s", type(exc).__name__)
+        db.set_state("tg_send_error", type(exc).__name__)
 
 
 def notify(text: str, key: str, every_s: int = 3600) -> None:
@@ -74,40 +104,85 @@ def _accounts() -> list[dict]:
     return load_config()["accounts"]
 
 
+def _zone():
+    return ZoneInfo(load_config().get("timezone", "UTC"))
+
+
+def _mode():
+    if db.get_state("paused") == "1":
+        return "⏸ Публикации на паузе"
+    return "🧪 Пробный режим" if dry_run() else "🟢 Публикации по расписанию"
+
+
+def _overview(details=False):
+    from . import repins
+    from .pipeline import daily_limit, night_count
+    tz = _zone()
+    now = dt.datetime.now(tz)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    lines = ["Пин  ·  " + now.strftime("%d.%m"), _mode()]
+    accounts = _accounts()
+    if not accounts:
+        lines.append("\nДобавьте профиль в разделе «Настройки».")
+    with db.conn() as c:
+        if details:
+            repins._table(c)
+        for a in accounts:
+            name = a["id"]
+            done, errs = c.execute(
+                "SELECT COUNT(CASE WHEN status='posted' THEN 1 END), "
+                "COUNT(CASE WHEN status='error' THEN 1 END) FROM posts WHERE account_id=? AND created_at>=?",
+                (name, start)).fetchone()
+            last = c.execute("SELECT MAX(created_at) FROM posts WHERE account_id=? AND status='posted'",
+                             (name,)).fetchone()[0]
+            cap = daily_limit(a) + night_count(a)
+            lines += ["", f"👤 {name}", f"Сегодня  {done} из {cap}  ·  Ошибки  {errs}"]
+            if last:
+                lines.append("Последний пин  " + dt.datetime.fromtimestamp(last, tz).strftime("%d.%m в %H:%M"))
+            until = float(db.get_state("cooldown:" + name) or 0)
+            if until > now.timestamp():
+                lines.append("Пауза аккаунта до " + dt.datetime.fromtimestamp(until, tz).strftime("%d.%m %H:%M"))
+            if details:
+                channels = a.get("sources") or []
+                clause = " AND channel IN (" + ",".join("?" * len(channels)) + ")" if channels else ""
+                left = c.execute("SELECT COUNT(*) FROM photos f WHERE NOT EXISTS "
+                                 "(SELECT 1 FROM posts p WHERE p.account_id=? AND p.status='posted' AND p.photo_id=f.id)"
+                                 + clause, (name, *channels)).fetchone()[0]
+                saved, failed = c.execute("SELECT SUM(status='saved'), SUM(status='error') FROM repins "
+                                          "WHERE account_id=? AND created_at>=?", (name, start)).fetchone()
+                lines.append(f"Фото в запасе  {left}  ·  Репины  {saved or 0}")
+                if failed:
+                    lines.append(f"Ошибки репинов  {failed}")
+    lines += ["", f"Время  ·  {tz.key}"]
+    return "\n".join(lines)
+
+
+def _schedule():
+    from .pipeline import daily_limit, night_count
+    lines = [f"🗓 Расписание  ·  {_zone().key}", _mode()]
+    for a in _accounts():
+        lines.extend(["", a["id"]])
+        window = a.get("window")
+        if not window:
+            lines.append("Время не задано")
+            continue
+        lines.append(" – ".join(window) + f"  ·  до {daily_limit(a)}")
+        if night_count(a):
+            hours = a["night"].get("window", ["00:00","08:00"])
+            lines.append(" – ".join(hours) + f"  ·  до {night_count(a)} ночью")
+    return "\n".join(lines)
+
+
 def stats_text() -> str:
     from . import stats
-    from .pipeline import _posts_today, daily_limit, night_count
-    tz_name = load_config().get("timezone", "UTC")
-    start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
-    lines = ["⏸ Публикация на паузе" if db.get_state("paused") == "1" else "▶️ Публикация идёт", ""]
-    with db.conn() as c:
-        for a in _accounts():
-            done = _posts_today(c, a["id"])
-            errs = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='error' AND created_at>=?",
-                             (a["id"], start)).fetchone()[0]
-            chans = a.get("sources") or [ch for (ch,) in c.execute("SELECT DISTINCT channel FROM photos")]
-            left = c.execute(f"SELECT COUNT(*) FROM photos WHERE channel IN ({','.join('?' * len(chans))}) AND id NOT IN "
-                             "(SELECT photo_id FROM posts WHERE account_id=? AND status='posted')",
-                             (*chans, a["id"])).fetchone()[0] if chans else 0
-            last = c.execute("SELECT created_at FROM posts WHERE account_id=? AND status='posted' "
-                             "ORDER BY id DESC LIMIT 1", (a["id"],)).fetchone()
-            when = ""
-            if last:
-                import zoneinfo
-                when = dt.datetime.fromtimestamp(last[0], zoneinfo.ZoneInfo(tz_name)).strftime("%H:%M")
-            lines.append(f"👤 {a['id']}: сегодня {done} из {daily_limit(a) + night_count(a)} пинов"
-                         + (f", последний в {when}" if when else "") + (f", ошибок {errs}" if errs else ""))
-            lines.append(f"   фото в запасе: {left}")
-            from . import repins
-            saved, rerr = repins.today(a["id"])
-            if saved or rerr:
-                lines.append(f"   сохранено чужих пинов: {saved}" + (f", ошибок {rerr}" if rerr else ""))
+    lines = [_overview(details=True)]
     week = stats.daily(7)
     if week:
         imp = sum(d["impressions"] for d in week); out = sum(d["outbound"] for d in week)
         sv = sum(d["saves"] for d in week); pins = sum(d["pins"] for d in week)
         ctr = f"{100 * out / imp:.2f}%" if imp else "—"
-        lines += ["", f"За 7 дней: {pins} пинов, {imp} показов, {sv} сохранений, {out} переходов (CTR {ctr})"]
+        lines += ["", "📊 Пины за последние 7 дней", f"Пины  {pins}  ·  Показы  {imp}",
+                  f"Сохранения  {sv}  ·  Переходы  {out}  ·  CTR {ctr}"]
     ab = stats.by("variant", 7)
     if len(ab) > 1:
         from .overlay import HOOKS
@@ -120,7 +195,11 @@ def stats_text() -> str:
                                     for v in fm]
     upd = db.get_state("stats_updated")
     if upd:
-        lines += ["", f"Статистика Pinterest обновлена: {upd}"]
+        try:
+            when = dt.datetime.fromtimestamp(float(upd), _zone()).strftime("%d.%m в %H:%M")
+        except (ValueError, OverflowError, OSError):
+            when = "время неизвестно"
+        lines += ["", "Данные Pinterest обновлены  ·  " + when]
     return "\n".join(lines)
 
 
@@ -132,9 +211,12 @@ def dashboard_url() -> str:
 
 def _set_limit(text: str, chat: str) -> None:
     accs = [a["id"] for a in _accounts()]
+    if not accs:
+        _waiting.pop(chat, None)
+        return send("Сначала подключите аккаунт.", chat)
     m = re.fullmatch(r"\s*(?:(\S+)\s+)?(\d{1,3})\s*", text)
     if not m:
-        return send("Напишите число, например 80. Для одного из аккаунтов: alice_neuro 80", chat)
+        return send(f"Пример ввода — {accs[0]} 20. Или нажмите «Отмена».", chat)
     acc, n = m.group(1) or (accs[0] if len(accs) == 1 else None), int(m.group(2))
     if acc is None:
         return send(f"Укажите аккаунт и число, например {accs[0]} 80. Аккаунты: {', '.join(accs)}", chat)
@@ -142,8 +224,17 @@ def _set_limit(text: str, chat: str) -> None:
         return send(f"Нет аккаунта {acc}. Есть: {', '.join(accs)}", chat)
     if not 0 <= n <= 200:
         return send("Можно от 0 до 200 пинов в день.", chat)
+    from .pipeline import daily_limit, night_count
+    a = next(a for a in _accounts() if a["id"] == acc)
+    effective = daily_limit({**a, "limit_override": n})
     db.set_state(f"limit:{acc}", n)
-    send(f"Готово: {acc} будет публиковать {n} пинов в день, равномерно с утра до ночи.", chat)
+    _waiting.pop(chat, None)
+    msg = f"✓ {acc}  ·  Дневной лимит сохранён: {n}."
+    if effective != n:
+        msg += f"\nСейчас действует ограничение до {effective}."
+    if night_count(a):
+        msg += f"\nОтдельно ночью — до {night_count(a)}."
+    send(msg, chat)
 
 
 def _add_account(text: str, chat: str) -> None:
@@ -154,32 +245,45 @@ def _add_account(text: str, chat: str) -> None:
         return send(f"Аккаунт {name} уже есть.", chat)
     from . import composio_publisher
     link = composio_publisher.connect_link(name)
-    if not link.startswith("http"):
-        return send(f"Не получилось создать ссылку: {link}", chat)
-    send(f"1. Откройте ссылку и войдите в Pinterest-аккаунт «{name}» (лучше в браузере, где открыт именно он):\n"
-         f"{link}\n\n2. Потом нажмите кнопку ниже.", chat,
-         reply_markup={"inline_keyboard": [[{"text": "Готово, подключил", "callback_data": f"ready:{name}"}]]})
+    if not link or not link.startswith("https://"):
+        return send("Не удалось получить ссылку. Повторите ввод или нажмите «Отмена».", chat)
+    _waiting.pop(chat, None)
+    send(f"1. Войдите в Pinterest под аккаунтом {name}.\n2. Вернитесь и проверьте подключение.", chat,
+         reply_markup={"inline_keyboard": [
+             [{"text":"Войти в Pinterest", "url":link}],
+             [{"text":"Проверить подключение", "callback_data":f"ready:{name}"}]]})
 
 
 def _finish_add(name: str, chat: str) -> None:
     from . import composio_publisher
+    from .pipeline import daily_limit
+    if not re.fullmatch(r"[a-z0-9_]{3,30}", name):
+        return
+    if name in [a["id"] for a in _accounts()]:
+        return send(f"{name} уже добавлен.", chat)
+    alias = f"pinbot-{name}"
     try:
-        ca, _ = composio_publisher.resolve({"composio_account": f"pinbot-{name}"})
-    except Exception as e:
-        return send(f"Пока не вижу подключения «{name}». Войдите по ссылке и нажмите кнопку ещё раз.\n{str(e)[:300]}",
-                    chat)
+        # resolve() may fall back to the only active connection, even for an unrelated alias.
+        items = composio_publisher.client().connected_accounts.list(
+            toolkit_slugs=["pinterest"], statuses=["ACTIVE"]).items
+        if not any(item.user_id == alias for item in items):
+            return send("Подключение пока не найдено. Завершите вход и повторите проверку.", chat)
+    except Exception:
+        return send("Composio недоступен. Повторите проверку позже.", chat)
     extra = json.loads(db.get_state("accounts_extra") or "[]")
-    if name not in [a["id"] for a in extra]:
-        extra.append({"id": name, "composio_account": f"pinbot-{name}", "max_per_day": 15})
-        db.set_state("accounts_extra", json.dumps(extra))
-    acc = next((a for a in _accounts() if a["id"] == name), {})
-    send(f"✅ Аккаунт {name} подключён ({ca}). Он будет публиковать 15 пинов в день: новый аккаунт лучше "
-         f"разгонять постепенно. Изменить: «{B_LIMIT}» → «{name} 30».\n"
-         f"Фото из: {', '.join('@' + ch for ch in acc.get('sources', []))}\nСсылка в пинах: {acc.get('link')}", chat)
+    extra.append({"id": name, "composio_account": alias, "max_per_day": 15})
+    db.set_state("accounts_extra", json.dumps(extra))
+    acc = next(a for a in _accounts() if a["id"] == name)
+    send(f"✅ {name} подключён. Дневной лимит — до {daily_limit(acc)}.\n"
+         f"Источники: {', '.join('@' + ch for ch in acc.get('sources', [])) or 'все каналы'}", chat)
+
+
+def _ab_enabled():
+    return any(w for a in _accounts() for k, w in (a.get("ab_test") or {}).items() if k != "prompt")
 
 
 def _toggle_ab(chat: str) -> None:
-    on = not any(w for a in _accounts() for k, w in (a.get("ab_test") or {}).items() if k != "prompt")
+    on = not _ab_enabled()
     db.set_state("ab_hook", "1" if on else "0")
     send("🎨 A/B-тест включён: половина пинов с промптом, половина с надписью «Это фото ИИ» и одним из 4 заголовков. "
          "Итоги в «Статистике» и на дашборде." if on else "A/B-тест выключен: все пины снова с промптом на фото.", chat)
@@ -199,7 +303,7 @@ def _video_menu(chat: str) -> None:
 
 def _video_edit(text: str, chat: str) -> None:
     from . import videos
-    chs = videos.channels()
+    chs = {c.lower(): c for c in videos.channels()}
     added, removed, bad = [], [], []
     for part in re.split(r"[\s,]+", text.strip()):
         if not part:
@@ -208,11 +312,15 @@ def _video_edit(text: str, chat: str) -> None:
         if not name:
             bad.append(part)
         elif part.startswith("-"):
-            if name in chs:
-                chs.remove(name); removed.append(name)
-        elif name not in chs:
-            chs.append(name); added.append(name)
-    videos.set_channels(chs)
+            if name.lower() in chs:
+                removed.append(chs.pop(name.lower()))
+        elif name.lower() not in chs:
+            chs[name.lower()] = name
+            added.append(name)
+    if added or removed:
+        videos.set_channels(list(chs.values()))
+    if not bad:
+        _waiting.pop(chat, None)
     msg = []
     if added:
         msg.append("Добавил: " + ", ".join("@" + a for a in added) + ". Пришлю 2 последних видео с каждого, "
@@ -229,7 +337,7 @@ def _video_edit(text: str, chat: str) -> None:
 def _group_added(upd: dict) -> None:
     chat, who = upd.get("chat", {}), str(upd.get("from", {}).get("id", ""))
     status = upd.get("new_chat_member", {}).get("status")
-    if chat.get("type") not in ("group", "supergroup") or who != owner():
+    if chat.get("type") not in ("group", "supergroup") or not who or who != owner():
         return
     if status in ("member", "administrator"):
         db.set_state("video_group", chat["id"]); db.set_state("video_group_title", chat.get("title", ""))
@@ -242,7 +350,7 @@ def _group_added(upd: dict) -> None:
 _video_lock = threading.Lock()
 
 
-def _publish_video(file_id: str, name: str, caption: str, chat: str) -> None:
+def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: list[dict]) -> None:
     """Download a video Denis sent and publish it as a video pin on every account (one video at a time)."""
     from pathlib import Path
     from . import video_pins
@@ -254,90 +362,194 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str) -> None:
             path = folder / f"{int(time.time())}_{Path(info['file_path']).name}"
             r = httpx.get(f"https://api.telegram.org/file/bot{token()}/{info['file_path']}", timeout=300)
             r.raise_for_status(); path.write_bytes(r.content)
-        except Exception as e:
-            return send(f"Не смог скачать видео «{name}»: {str(e)[:200]}. Видео больше 20 МБ бот скачать не может.",
+        except Exception:
+            return send(f"Не удалось скачать «{name}». Проверьте размер файла (до 20 МБ).",
                         chat)
         lines = []
-        for acc in _accounts():
+        for acc in accounts:
             try:
                 pin = video_pins.publish(acc, path, caption)
                 lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
-            except Exception as e:
-                lines.append(f"❌ {acc['id']}: {str(e)[:300]}")
+            except Exception:
+                lines.append(f"❌ {acc['id']} · проверьте доску перед повтором")
         send(f"🎬 «{name}»\n" + "\n".join(lines), chat)
+
+
+def diagnostics() -> dict:
+    chat = owner()
+    return {"menu_version": 2, "buttons": _keyboard(chat)["keyboard"],
+            "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
+            "handler_error": db.get_state("tg_handler_error")}
+
+
+def _settings(chat: str) -> None:
+    switch = ("Выключить A/B", "ui:ab_off") if _ab_enabled() else ("Включить A/B", "ui:ab_on")
+    send("⚙️ Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
+         "A/B-тест меняет оформление пинов для всех аккаунтов.", chat,
+         reply_markup=_inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
+                              [(B_VIDEO, "ui:videos"), switch],
+                              [(B_DASH, "ui:dashboard"), (B_HELP, "ui:help")], [(B_HOME, "ui:home")]))
+
+
+def _video_prompt(vid, msg, chat):
+    if dry_run():
+        return send("Пробный режим. Видео не отправлено в Pinterest.", chat)
+    if vid.get("file_size", 0) > 20 * 1024 * 1024:
+        return send("Видео больше 20 МБ. Пришлите файл меньшего размера.", chat)
+    targets = tuple(a["id"] for a in _accounts())
+    if not targets:
+        return send("Сначала подключите аккаунт Pinterest.", chat)
+    name = vid.get("file_name") or f"Видео · {vid.get('duration', 0)} с"
+    caption = msg.get("caption") or ""
+    nonce = secrets.token_hex(8)
+    _pending[chat] = (nonce, time.monotonic(), targets, vid["file_id"], name, caption)
+    send(f"🎬 {name}\n{caption[:400]}\n\nОпубликовать сейчас?\n"
+         f"Аккаунты · {', '.join(targets)}\nРучная отправка не зависит от паузы расписания.\n"
+         "Подтверждение действует 10 минут.", chat,
+         reply_markup=_inline([("Опубликовать", "post:"+nonce), (B_CANCEL, "cancel:"+nonce)]))
+
+
+def _callback(q):
+    try:
+        _call("answerCallbackQuery", callback_query_id=q["id"])
+    except Exception:
+        pass
+    chat = str(q["from"]["id"])
+    origin = q.get("message", {}).get("chat", {})
+    if not chat or chat != owner() or origin.get("type") != "private" or str(origin.get("id")) != chat:
+        return
+    action, _, value = q.get("data", "").partition(":")
+    if action in ("post", "cancel"):
+        pending = _pending.get(chat)
+        if not pending or pending[0] != value:
+            return send("Эта кнопка больше не активна.", chat)
+        _, created, targets, file_id, name, caption = _pending.pop(chat)
+        if action == "cancel":
+            return send("Отправка отменена.", chat)
+        accounts = _accounts()
+        if (time.monotonic() - created > 600 or targets != tuple(a["id"] for a in accounts)
+                or dry_run()):
+            return send("Подтверждение устарело. Видео не отправлено.", chat)
+        send(f"Публикую «{name}». Пришлю результат по каждому профилю.", chat)
+        threading.Thread(target=_publish_video, args=(file_id, name, caption, chat, accounts),
+                         daemon=True).start()
+    elif action == "ready":
+        _waiting.pop(chat, None)
+        _finish_add(value, chat)
+    elif action == "ui" and value in ("ab_on", "ab_off"):
+        if (value == "ab_on") != _ab_enabled():
+            _command(chat, "/ab")
+        else:
+            _settings(chat)
+    elif action == "ui" and value in ("home", "limit", "add", "videos", "dashboard", "help"):
+        _command(chat, "/" + value)
+
+
+def _command(chat, text):
+    _waiting.pop(chat, None)
+    _pending.pop(chat, None)
+    if text in (B_HOME, "/home", "/start", "/menu", B_CANCEL, "/cancel"):
+        send(_overview(), chat)
+    elif text in (B_STATS, "/stats"):
+        send(stats_text(), chat)
+    elif text in (B_POSTS, "/posts"):
+        with db.conn() as c:
+            pins = c.execute("SELECT title, account_id, created_at, pin_id FROM posts "
+                             "WHERE status='posted' ORDER BY created_at DESC LIMIT 5").fetchall()
+        tz = _zone()
+        lines = ["📌 Последние пины"]
+        buttons = []
+        for i, pin in enumerate(pins, 1):
+            stamp = dt.datetime.fromtimestamp(pin["created_at"], tz).strftime("%d.%m %H:%M")
+            title = " ".join((pin["title"] or "Без названия").split())[:100]
+            lines.extend(["", f"{i}. {title}", f"{pin['account_id']}  ·  {stamp}"])
+            if str(pin["pin_id"]).isdigit():
+                buttons.append({"text":str(i), "url":f"https://www.pinterest.com/pin/{pin['pin_id']}/"})
+        if not pins:
+            lines.append("Здесь появятся опубликованные пины.")
+        markup = {"inline_keyboard":[buttons]} if buttons else None
+        send("\n".join(lines), chat, reply_markup=markup)
+    elif text in (B_PLAN, "/schedule"):
+        send(_schedule(), chat)
+    elif text in (B_SETTINGS, "/settings"):
+        _settings(chat)
+    elif text in (B_HELP, "/help"):
+        send("💬 Как пользоваться ботом\n\n"
+             "Обзор — план на сегодня и последние публикации.\n"
+             "Статистика — результаты пинов за неделю.\n"
+             "Расписание — дневные и ночные окна.\n"
+             "Настройки — аккаунты, лимиты, каналы, тесты и дашборд.\n\n"
+             "Пришлите видео до 20 МБ и подтвердите отправку.\n"
+             "/cancel — отменить ввод и вернуться в обзор.", chat)
+    elif text in (B_PAUSE, "/pause", B_RESUME, "/resume"):
+        pause = text in (B_PAUSE, "/pause")
+        db.set_state("paused", "1" if pause else "0")
+        send(_mode() + "\nИзменение касается расписания всех аккаунтов.", chat)
+    elif text in (B_DASH, "/dashboard"):
+        if not env("ADMIN_SECRET") or not env("PUBLIC_BASE_URL").startswith("https://"):
+            return send("Защищённая ссылка пока недоступна.", chat)
+        send("Личная панель Pinterest. Не пересылайте эту ссылку.", chat, protect_content=True,
+             reply_markup={"inline_keyboard": [[{"text": "Открыть панель", "url": dashboard_url()}]]})
+    elif text in (B_AB, "/ab"):
+        _toggle_ab(chat)
+    elif text in (B_LIMIT, "/limit"):
+        from .pipeline import daily_limit
+        accs = _accounts()
+        if not accs:
+            return send("Сначала подключите аккаунт.", chat)
+        _waiting[chat] = "limit"
+        rows = [f"{a['id']}  ·  {daily_limit(a)}" for a in accs]
+        example = "20" if len(accs) == 1 else accs[0]["id"] + " 20"
+        send("Дневные лимиты\n" + "\n".join(rows) + "\n\nВведите " +
+             ("число" if len(accs) == 1 else "аккаунт и число") +
+             f" от 0 до 200.\nНапример, {example}.\nНочное расписание задаётся отдельно.", chat)
+    elif text in (B_ADD, "/add"):
+        _waiting[chat] = "add"
+        send("Новый профиль\n\nПридумайте имя из 3–30 латинских букв, цифр или знаков _. Например, studio_2.", chat)
+    elif text in (B_VIDEO, "/videos"):
+        _video_menu(chat)
+    else:
+        send("Выберите раздел в меню или нажмите /help.", chat)
 
 
 def handle(update: dict) -> None:
     if "my_chat_member" in update:
         return _group_added(update["my_chat_member"])
     if "callback_query" in update:
-        q = update["callback_query"]
-        chat = str(q["from"]["id"])
-        try:
-            _call("answerCallbackQuery", callback_query_id=q["id"])
-        except Exception:
-            pass
-        if chat == owner() and q.get("data", "").startswith("ready:"):
-            _finish_add(q["data"][6:], chat)
-        return
+        return _callback(update["callback_query"])
     msg = update.get("message") or {}
-    chat, text = str(msg.get("chat", {}).get("id", "")), (msg.get("text") or "").strip()
-    if not chat or msg.get("chat", {}).get("type") != "private":
+    chat = str(msg.get("chat", {}).get("id", ""))
+    if not chat or msg.get("chat", {}).get("type") != "private" or str(msg.get("from", {}).get("id", chat)) != chat:
         return
-    code = env("TG_CLAIM_CODE").strip()
-    db.set_state("tg_last_message", f"{time.strftime('%H:%M:%S', time.gmtime())} UTC: "
-                 + ("owner" if chat == owner() else "start" if text.startswith("/start") else "other"))
-    if not owner():
-        # Not linked yet: the code from the start link, or sent as a plain message, links the bot to this chat.
-        if code and code in text:
-            db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
-            send("Привет! Я управляю автопостингом в Pinterest. Кнопки внизу.\n\n" + stats_text(), chat)
-        else:
-            send("Чтобы привязать бота, пришлите мне код. Его покажет команда на сервере:\n"
-                 "grep TG_CLAIM_CODE /opt/pinbot/.env\n(код — всё после знака =)", chat,
-                 reply_markup={"remove_keyboard": True})
+    text = (msg.get("text") or "").strip()
+    current = owner()
+    if not current:
+        code = env("TG_CLAIM_CODE").strip()
+        claim = text.removeprefix("/start ").strip()
+        if not code or not hmac.compare_digest(claim.encode(), code.encode()):
+            return send("Для первого входа нужен код владельца TG_CLAIM_CODE. "
+                        "Отправьте только код в этом чате.", chat, reply_markup={"remove_keyboard": True})
+        db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
+        text = "/start"
+    elif chat != current:
         return
-    if chat != owner():
-        return  # strangers get no answer
+    db.set_state("tg_last_message", time.strftime("%H:%M:%S UTC: owner", time.gmtime()))
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
-                                .startswith("video/") else None)
+                               .startswith("video/") else None)
     if vid:
-        name = vid.get("file_name") or f"видео {vid.get('duration', '')} с"
-        send(f"Принял «{name}». Публикую видео-пином на все аккаунты ({len(_accounts())}), это займёт 1–3 минуты.",
-             chat)
-        threading.Thread(target=_publish_video, args=(vid["file_id"], name, msg.get("caption") or "", chat),
-                         daemon=True).start()
-        return
-    if text in (B_STATS, "/stats"):
-        _waiting.pop(chat, None); send(stats_text(), chat)
-    elif text in (B_PAUSE, "/pause"):
-        db.set_state("paused", "1"); send("⏸ Публикация на паузе. Нажмите «Запуск», чтобы продолжить.", chat)
-    elif text in (B_RESUME, "/resume"):
-        db.set_state("paused", "0"); send("▶️ Публикация продолжается.", chat)
-    elif text in (B_DASH, "/dashboard"):
-        send(f"Дашборд (ссылка только для вас, не пересылайте):\n{dashboard_url()}", chat)
-    elif text in (B_AB, "/ab"):
-        _toggle_ab(chat)
-    elif text in (B_LIMIT, "/limit"):
-        _waiting[chat] = "limit"
-        cur = ", ".join(f"{a['id']}: {__import__('pinbot.pipeline', fromlist=['x']).daily_limit(a)}" for a in _accounts())
-        send(f"Сейчас: {cur}.\nСколько пинов в день? Напишите число"
-             + ("" if len(_accounts()) == 1 else " с названием аккаунта, например alice_neuro 80") + ".", chat)
-    elif text in (B_ADD, "/add"):
-        _waiting[chat] = "add"
-        send("Как назвать новый аккаунт? Латиницей, например second_acc.", chat)
-    elif text in (B_VIDEO, "/videos"):
-        _video_menu(chat)
-    elif _waiting.get(chat) == "videos":
-        _waiting.pop(chat); _video_edit(text, chat)
-    elif _waiting.get(chat) == "limit":
-        _waiting.pop(chat); _set_limit(text, chat)
-    elif _waiting.get(chat) == "add":
-        _waiting.pop(chat); _add_account(text, chat)
-    elif text.startswith("/start"):
-        send(stats_text(), chat)
-    else:
-        send("Выберите действие кнопкой внизу.", chat)
+        _waiting.pop(chat, None)
+        _pending.pop(chat, None)
+        return _video_prompt(vid, msg, chat)
+    if text.startswith("/start "):
+        text = "/start"
+    if text.startswith("/") or text in (B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,
+                                         B_DASH, B_PAUSE, B_RESUME, B_LIMIT, B_ADD, B_AB, B_VIDEO):
+        return _command(chat, text)
+    if chat in _waiting:
+        if not text:
+            return send("Пришлите текст или нажмите «Отмена».", chat)
+        return {"limit": _set_limit, "add": _add_account, "videos": _video_edit}[_waiting[chat]](text, chat)
+    send("Нажмите «Обзор» или выберите раздел в меню.", chat)
 
 
 def _loop() -> None:
@@ -349,7 +561,7 @@ def _loop() -> None:
         if hook:  # another service receives this bot's messages; getUpdates would fail
             db.set_state("tg_error", f"webhook set: {hook.split('/')[2] if '//' in hook else hook}"[:200])
     except Exception as e:
-        db.set_state("tg_error", f"start: {e}"[:200])
+        db.set_state("tg_error", f"start: {type(e).__name__}")
     while True:
         try:
             updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
@@ -358,15 +570,23 @@ def _loop() -> None:
                 offset = u["update_id"] + 1
                 try:
                     handle(u)
-                except Exception:
-                    log.exception("telegram update failed")
+                except Exception as exc:
+                    log.warning("telegram update failed: %s", type(exc).__name__)
+                    db.set_state("tg_handler_error", type(exc).__name__)
+                    if str(u.get("message", {}).get("chat", {}).get("id")) == owner():
+                        send("Не получилось завершить действие. Откройте /menu и проверьте состояние.")
+                else:
+                    if db.get_state("tg_handler_error"):
+                        db.set_state("tg_handler_error", "")
         except Exception as e:
-            log.warning("telegram polling: %s", e)
-            db.set_state("tg_error", str(e)[:200])
+            log.warning("telegram polling: %s", type(e).__name__)
+            db.set_state("tg_error", type(e).__name__)
             time.sleep(10)
 
 
 def start() -> None:
     if token():
+        # HTTPX INFO messages can include Telegram credentials in request URLs.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
         threading.Thread(target=_loop, daemon=True, name="telegram").start()
         log.info("telegram bot started")
