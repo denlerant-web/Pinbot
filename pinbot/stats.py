@@ -1,7 +1,9 @@
-"""Pin statistics from Pinterest (via Composio): impressions, saves, clicks. Refreshed hourly."""
+"""Pinterest counters for cohorts of published photo pins. None means unavailable."""
 import csv
 import datetime as dt
 import io
+import json
+import threading
 import time
 import zoneinfo
 
@@ -10,85 +12,202 @@ from . import db
 from .settings import load_config
 
 FIELDS = {"impression": "impressions", "save": "saves", "pin_click": "clicks", "outbound_click": "outbound"}
+COUNTERS = tuple(FIELDS.values())
+_refreshing = threading.Lock()
 
 
 def _metrics(pin: dict) -> dict:
-    """Pinterest returns pin_metrics like {"lifetime_metrics": {...}, "90d": {...}}; take the largest values."""
-    out = {v: 0 for v in FIELDS.values()}
+    # Composio wraps Pinterest metrics in nested time windows. Don't sum overlapping periods.
+    out = dict.fromkeys(COUNTERS)
+
     def walk(node):
         if isinstance(node, dict):
-            for k, v in node.items():
-                if k in FIELDS and isinstance(v, (int, float)):
-                    out[FIELDS[k]] = max(out[FIELDS[k]], int(v))
-                else:
-                    walk(v)
-    walk(pin.get("pin_metrics") or {})
+            for key, value in node.items():
+                field = FIELDS.get(key.lower())
+                if field and type(value) in (str, int, float):
+                    if isinstance(value, str) and not value.isdecimal():
+                        continue
+                    if 0 <= float(value) < 2**63:
+                        out[field] = max(out[field] or 0, int(value))
+                elif isinstance(value, (dict, list)):
+                    walk(value)
+        elif isinstance(node, list):
+            for entry in node:
+                walk(entry)
+
+    walk(pin.get("pin_metrics"))
     return out
 
 
-def refresh() -> int:
-    cfg = load_config()
-    n = 0
-    with db.conn() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS metrics(pin_id TEXT PRIMARY KEY, impressions INT, saves INT, "
-                  "clicks INT, outbound INT, updated_at REAL)")
-    for acc in cfg["accounts"]:
-        if not acc.get("composio_account"):
-            continue
-        board = cp.board_id(acc)
-        bookmark = None
-        for _ in range(20):
-            args = {"board_id": board, "page_size": 250, "include_metrics": True}
-            if bookmark:
-                args["bookmark"] = bookmark
-            data = cp._run(acc, "PINTEREST_LIST_PINS", args)
-            items = cp._items(data)
-            with db.conn() as c:
-                for p in items:
-                    m = _metrics(p)
-                    c.execute("INSERT OR REPLACE INTO metrics VALUES(?,?,?,?,?,?)",
-                              (str(p["id"]), m["impressions"], m["saves"], m["clicks"], m["outbound"], time.time()))
-                    n += 1
-            bookmark = (data.get("bookmark") or data.get("next_cursor")
-                        or (data.get("response_data") or {}).get("bookmark"))
-            if not bookmark or not items:
+def _tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS metrics(pin_id TEXT PRIMARY KEY, impressions INT, saves INT, "
+              "clicks INT, outbound INT, updated_at REAL)")
+    # Before this release a missing metric was written as zero. Don't trust those zeros.
+    c.execute("CREATE TABLE IF NOT EXISTS metric_sources(pin_id TEXT PRIMARY KEY, verified REAL)")
+
+
+def _pages(acc, board=None):
+    args = {"page_size": 250, "include_metrics": True}
+    if board:
+        args["board_id"] = board
+    seen = set()
+    for _ in range(20):
+        data = cp._run(acc, "PINTEREST_LIST_PINS", args.copy())
+        pins = cp._items(data)
+        yield from pins
+        cursor = None
+        while isinstance(data, dict):
+            cursor = data.get("bookmark") or data.get("next_cursor")
+            if cursor:
                 break
-    db.set_state("stats_updated", str(time.time()))
-    return n
+            data = data.get("response_data") or data.get("data")
+        if not pins or not cursor or cursor in seen:
+            break
+        seen.add(cursor)
+        args["bookmark"] = cursor
+
+
+def _account(acc):
+    with db.conn() as c:
+        targets = {str(r[0]): r[1] for r in c.execute(
+            "SELECT pin_id,board FROM posts WHERE account_id=? AND status='posted' AND pin_id IS NOT NULL",
+            (acc["id"],))}
+    found = {}
+
+    def collect(board=None):
+        for p in _pages(acc, board):
+            pid = str(p.get("id"))
+            if pid not in targets:
+                continue
+            values = _metrics(p)
+            if any(v is not None for v in values.values()):
+                found[pid] = values
+            if len(found) == len(targets):
+                break
+
+    if targets:
+        try:
+            collect()  # No board_id requests all visible pins owned by this profile.
+        except cp.ComposioError:
+            if not any(targets.values()):
+                raise
+        # Some boards are omitted from the profile listing. Only look up cached board IDs.
+        # cp.board_id can create boards and must never be used by analytics.
+        missing = {board for pid, board in targets.items() if pid not in found and board}
+        for name in sorted(missing)[:20]:
+            board = db.get_state(f"board_id:{acc['id']}:{name}")
+            if board:
+                try:
+                    collect(board)
+                except cp.ComposioError:
+                    # An inaccessible board must not discard the rest of the profile.
+                    continue
+    now = time.time()
+    with db.conn() as c:
+        for pid, values in found.items():
+            # Clear legacy placeholders once, retaining legitimate zeros on later partial responses.
+            c.execute("""UPDATE metrics SET impressions=NULLIF(impressions,0),saves=NULLIF(saves,0),
+                         clicks=NULLIF(clicks,0),outbound=NULLIF(outbound,0)
+                         WHERE pin_id=? AND NOT EXISTS (SELECT 1 FROM metric_sources WHERE pin_id=?)""",(pid,pid))
+            c.execute("""INSERT INTO metrics(pin_id,impressions,saves,clicks,outbound,updated_at)
+                         VALUES(?,?,?,?,?,?) ON CONFLICT(pin_id) DO UPDATE SET
+                         impressions=COALESCE(excluded.impressions,metrics.impressions),
+                         saves=COALESCE(excluded.saves,metrics.saves),
+                         clicks=COALESCE(excluded.clicks,metrics.clicks),
+                         outbound=COALESCE(excluded.outbound,metrics.outbound),
+                         updated_at=excluded.updated_at""",
+                      (pid, *(values[k] for k in COUNTERS), now))
+            c.execute("INSERT OR REPLACE INTO metric_sources VALUES(?, ?)", (pid, now))
+    return {"received": len(found), "published": len(targets)}
+
+
+def refresh() -> int:
+    if not _refreshing.acquire(blocking=False):
+        raise RuntimeError("Обновление статистики уже выполняется")
+    try:
+        with db.conn() as c:
+            _tables(c)
+        report = {}
+        for acc in load_config()["accounts"]:
+            if acc.get("composio_account"):
+                try:
+                    report[acc["id"]] = _account(acc)
+                except Exception as exc:
+                    report[acc["id"]] = {"error": type(exc).__name__}
+        db.set_state("metrics_report", json.dumps(report))
+        if any("error" in row or (row["published"] and not row["received"]) for row in report.values()):
+            db.set_state("stats_error", "Нет ответа с метриками для части аккаунтов")
+            raise RuntimeError("Нет ответа с метриками для части аккаунтов")
+        db.set_state("stats_error", "")
+        db.set_state("stats_updated", time.time())
+        return sum(row["received"] for row in report.values())
+    finally:
+        _refreshing.release()
 
 
 def rows(days: int | None = None) -> list[dict]:
-    """All published pins with their latest statistics, newest first."""
     tz = zoneinfo.ZoneInfo(load_config().get("timezone", "UTC"))
+    since = 0
+    if days:
+        today = dt.datetime.now(tz).date()
+        since = dt.datetime.combine(today - dt.timedelta(days=days-1), dt.time(), tz).timestamp()
     with db.conn() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS metrics(pin_id TEXT PRIMARY KEY, impressions INT, saves INT, "
-                  "clicks INT, outbound INT, updated_at REAL)")
-        since = time.time() - days * 86400 if days else 0
+        _tables(c)
         res = c.execute("""SELECT p.created_at, p.account_id, p.pin_id, p.title, ph.post_id,
                 COALESCE(NULLIF(p.variant,''),'prompt') variant, COALESCE(NULLIF(p.board,''),'') board,
                 COALESCE(NULLIF(p.format,''),'9:16') format,
-                COALESCE(m.impressions,0) impressions, COALESCE(m.saves,0) saves,
-                COALESCE(m.clicks,0) clicks, COALESCE(m.outbound,0) outbound
+                m.impressions, m.saves, m.clicks, m.outbound, src.verified
             FROM posts p LEFT JOIN photos ph ON ph.id=p.photo_id LEFT JOIN metrics m ON m.pin_id=p.pin_id
+            LEFT JOIN metric_sources src ON src.pin_id=p.pin_id
             WHERE p.status='posted' AND p.created_at>=? ORDER BY p.created_at DESC""", (since,)).fetchall()
     out = []
     for r in res:
         d = dict(r)
+        if not d.pop("verified"):
+            for k in COUNTERS:
+                if d[k] == 0:
+                    d[k] = None
         d["time"] = dt.datetime.fromtimestamp(d.pop("created_at"), tz).strftime("%Y-%m-%d %H:%M")
-        d["url"] = f"https://www.pinterest.com/pin/{d['pin_id']}/"
+        d["url"] = f"https://www.pinterest.com/pin/{d['pin_id']}/" if str(d["pin_id"]).isdigit() else ""
         out.append(d)
     return out
 
 
+def summarize(pins):
+    totals = {"pins": len(pins), "measured": sum(p["impressions"] is not None for p in pins)}
+    for k in COUNTERS:
+        values = [p[k] for p in pins if p[k] is not None]
+        totals[k] = sum(values) if values else None
+    paired = [p for p in pins if p["outbound"] is not None and p["impressions"] is not None]
+    base = sum(p["impressions"] for p in paired)
+    totals["ctr"] = round(100 * sum(p["outbound"] for p in paired) / base, 2) if base else None
+    return totals
+
+
+def fmt(value, suffix=""):
+    return "—" if value is None else f"{value:,}".replace(",", " ") + suffix
+
+
 def daily(days: int = 14) -> list[dict]:
-    agg: dict[str, dict] = {}
-    for r in rows(days):
-        day = r["time"][:10]
-        a = agg.setdefault(day, {"day": day, "pins": 0, "impressions": 0, "saves": 0, "clicks": 0, "outbound": 0})
-        a["pins"] += 1
-        for k in ("impressions", "saves", "clicks", "outbound"):
-            a[k] += r[k]
-    return sorted(agg.values(), key=lambda a: a["day"], reverse=True)
+    groups = {}
+    for p in rows(days):
+        groups.setdefault(p["time"][:10], []).append(p)
+    return [dict(day=key, **summarize(group)) for key, group in groups.items()]
+
+
+def by(field: str, days: int = 14) -> list[dict]:
+    groups = {}
+    for p in rows(days):
+        groups.setdefault(p[field] or "—", []).append(p)
+    return sorted([dict(name=k, **summarize(v)) for k, v in groups.items()], key=lambda g: -g["pins"])
+
+
+def report():
+    pins = rows(7)
+    return {"last_fetch": json.loads(db.get_state("metrics_report") or "{}"),
+            "published_7d": summarize(pins),
+            "accounts_7d": {a: summarize([p for p in pins if p["account_id"] == a])
+                            for a in sorted({p["account_id"] for p in pins})}}
 
 
 def csv_text() -> str:
@@ -99,18 +218,3 @@ def csv_text() -> str:
     w.writeheader()
     w.writerows(rows())
     return "\ufeff" + buf.getvalue()  # BOM so Excel opens Cyrillic correctly
-
-
-def by(field: str, days: int = 14) -> list[dict]:
-    """Totals grouped by `variant`, `format` or `board`, with click-through to the link (outbound / impressions)."""
-    agg: dict[str, dict] = {}
-    for r in rows(days):
-        key = r[field] or "—"
-        a = agg.setdefault(key, {"name": key, "pins": 0, "impressions": 0, "saves": 0, "outbound": 0})
-        a["pins"] += 1
-        for k in ("impressions", "saves", "outbound"):
-            a[k] += r[k]
-    for a in agg.values():
-        a["ctr"] = round(100 * a["outbound"] / a["impressions"], 2) if a["impressions"] else 0.0
-        a["per_pin"] = round(a["outbound"] / a["pins"], 2) if a["pins"] else 0.0
-    return sorted(agg.values(), key=lambda a: -a["pins"])

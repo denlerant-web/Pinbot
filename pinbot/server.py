@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
 
-from . import db, pinterest, scheduler
+from . import db, pinterest, scheduler, miniapp
 from .pipeline import collect_all, run_once
 from .settings import api_base, dry_run, env, load_config
 
@@ -59,7 +59,7 @@ def _video_status() -> dict:
 @mcp.tool()
 def status() -> dict:
     """Overall state: mode, accounts and whether they are connected, today's posts, last errors."""
-    from . import telegram_bot
+    from . import telegram_bot, stats
     with db.conn() as c:
         recent = [dict(r) for r in c.execute(
             "SELECT account_id,status,title,pin_id,error,datetime(created_at,'unixepoch') AS at "
@@ -86,7 +86,7 @@ def status() -> dict:
             "composio_connect_key": (cpub.connect_key()[:3] + "…") if cpub.connect_key() else "missing",
             "composio_route": db.get_state("composio_route"),
             "composio_project_error": db.get_state("composio_project_error"),
-            "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
+            "pin_analytics": stats.report(), "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
             "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(telegram_bot.owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
                              "claim_code_set": bool(env("TG_CLAIM_CODE")), **telegram_bot.diagnostics()},
             "repins": _repin_status(),
@@ -196,33 +196,32 @@ def _dashboard_html() -> str:
     mode = "✅ публикация включена" if not dry_run() else "🧪 тестовый режим"
     if db.get_state("paused") == "1":
         mode = "⏸ на паузе"
-    week = stats.daily(7)
-    tot = {k: sum(d[k] for d in week) for k in ("pins", "impressions", "saves", "clicks", "outbound")}
+    tot = stats.summarize(stats.rows(7))
     names = {"pins": "пинов", "impressions": "показов", "saves": "сохранений", "clicks": "кликов", "outbound": "переходов"}
-    totals = "".join(f"<div class=card><div class=v>{tot[k]:,}</div><div class=k>{names[k]} за 7 дней</div></div>"
+    totals = "".join(f"<div class=card><div class=v>{stats.fmt(tot[k])}</div><div class=k>{names[k]}</div></div>"
                      .replace(",", " ") for k in names)
     days = stats.daily(14)
     mx = max([d["pins"] for d in days] + [1])
-    mi = max([d["impressions"] for d in days] + [1])
+    mi = max([d["impressions"] or 0 for d in days] + [1])
     trs = "".join(
         f"<tr><td>{d['day'][8:]}.{d['day'][5:7]}</td>"
         f"<td><div class=bar style='width:{70 * d['pins'] // mx}px'></div>{d['pins']}</td>"
-        f"<td><div class='bar b2' style='width:{70 * d['impressions'] // mi}px'></div>{d['impressions']}</td>"
-        f"<td>{d['saves']}</td><td>{d['outbound']}</td></tr>" for d in days)
+        f"<td><div class='bar b2' style='width:{70 * (d['impressions'] or 0) // mi}px'></div>{stats.fmt(d['impressions'])}</td>"
+        f"<td>{stats.fmt(d['saves'])}</td><td>{stats.fmt(d['outbound'])}</td></tr>" for d in days)
     vnames = {"prompt": "Промпт на фото", "hook": "«Нейрофото» + кнопка",
               **{k: f"«{v[1]}»" for k, v in __import__("pinbot.overlay", fromlist=["HOOKS"]).HOOKS.items()}}
     def group_table(items, label):
         body = "".join(f"<tr><td style='white-space:normal'>{html.escape(vnames.get(g['name'], g['name']))}</td>"
-                       f"<td>{g['pins']}</td><td>{g['impressions']}</td><td>{g['outbound']}</td>"
-                       f"<td>{g['ctr']}%</td></tr>" for g in items)
+                       f"<td>{g['pins']}</td><td>{stats.fmt(g['impressions'])}</td><td>{stats.fmt(g['outbound'])}</td>"
+                       f"<td>{stats.fmt(g['ctr'], '%')}</td></tr>" for g in items)
         return (f"<table><tr><th>{label}</th><th>пинов</th><th>показов</th><th>переходов</th><th>CTR</th></tr>"
                 f"{body or '<tr><td colspan=5>пока пусто</td></tr>'}</table>")
     ab_html = group_table(stats.by("variant"), "вариант")
     boards_html = group_table(stats.by("board"), "доска")
     format_html = group_table(stats.by("format"), "формат")
     pins = "".join(
-        f"<li><span class=t>{r['time'][5:]}</span> <a href='{r['url']}'>{html.escape(r['title'] or 'пин')}</a>"
-        f"<div class=m>👁 {r['impressions']} · 📌 {r['saves']} · 🔗 {r['outbound']}</div></li>"
+        f"<li><span class=t>{r['time'][5:]}</span> <a href='{r['url']}' rel=noreferrer>{html.escape(r['title'] or 'пин')}</a>"
+        f"<div class=m>👁 {stats.fmt(r['impressions'])} · Клики {stats.fmt(r['clicks'])} · 📌 {stats.fmt(r['saves'])} · 🔗 {stats.fmt(r['outbound'])}</div></li>"
         for r in stats.rows(3)[:40])
     err_html = "".join(f"<li>❌ {dt.datetime.fromtimestamp(e['created_at'], tz):%H:%M} "
                        f"{html.escape((e['error'] or '')[:160])}</li>" for e in errs)
@@ -243,7 +242,7 @@ ul{{padding:0;margin:0}}li{{list-style:none;background:#fff;border-radius:12px;p
 </style></head><body>
 <h2>Pinbot</h2><div class=k>{mode} · {now:%d.%m %H:%M} · страница обновляется каждую минуту</div>
 <div class=grid style="margin-top:12px">{''.join(cards)}</div>
-<h3>Статистика Pinterest</h3><div class=grid>{totals}</div>
+<h3>Пины за последние 7 дней</h3><div class=k>Показы получены для {tot['measured']} из {tot['pins']}. Прочерк — нет данных. Показатели накопительные.</div><div class=grid>{totals}</div>
 <div class=k style="margin-top:6px">Статистика обновляется раз в час, последний раз: {upd}. Pinterest считает показы с задержкой до суток.</div>
 <a class=btn href="export.csv">⬇️ Выгрузить всё в Excel (CSV)</a>
 <h3>A/B-тест оформления (14 дней)</h3>{ab_html}
@@ -295,10 +294,15 @@ async def oauth_callback(request: Request):
     return HTMLResponse(f"<h2>Готово: {acc} подключён (Pinterest: {name}). Окно можно закрыть.</h2>")
 
 
+mcp.custom_route("/mini", methods=["GET"])(miniapp.page)
+mcp.custom_route("/mini/app.js", methods=["GET"])(miniapp.script)
+mcp.custom_route("/mini/data", methods=["POST"])(miniapp.data)
+
+
 @mcp.custom_route("/" + SECRET + "/dashboard", methods=["GET"])
 async def dashboard(request: Request):
     """Live status page for Denis (the secret is part of the address)."""
-    return HTMLResponse(_dashboard_html())
+    return HTMLResponse(_dashboard_html(), headers=miniapp.HEADERS)
 
 
 @mcp.custom_route("/" + SECRET + "/export.csv", methods=["GET"])
