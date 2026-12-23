@@ -176,22 +176,26 @@ def _schedule():
 def stats_text() -> str:
     from . import stats
     lines = [_overview(details=True)]
-    week = stats.daily(7)
-    if week:
-        imp = sum(d["impressions"] for d in week); out = sum(d["outbound"] for d in week)
-        sv = sum(d["saves"] for d in week); pins = sum(d["pins"] for d in week)
-        ctr = f"{100 * out / imp:.2f}%" if imp else "—"
-        lines += ["", "📊 Пины за последние 7 дней", f"Пины  {pins}  ·  Показы  {imp}",
-                  f"Сохранения  {sv}  ·  Переходы  {out}  ·  CTR {ctr}"]
+    week = stats.summarize(stats.rows(7))
+    if week["pins"]:
+        f = stats.fmt
+        lines += ["", "📊 Пины за последние 7 дней",
+                  f"Показы  {f(week['impressions'])}  ·  Сохранения  {f(week['saves'])}",
+                  f"Клики по пинам  {f(week['clicks'])}",
+                  f"Переходы по ссылке  {f(week['outbound'])}  ·  CTR {f(week['ctr'], '%')}",
+                  f"Есть данные о показах для {week['measured']} из {week['pins']} пинов.",
+                  "Суммы накопительные. Прочерк означает, что данных нет."]
+    if db.get_state("stats_error"):
+        lines.append("⚠️ Часть статистики не обновилась.")
     ab = stats.by("variant", 7)
     if len(ab) > 1:
         from .overlay import HOOKS
         names = {"prompt": "Промпт на фото", "hook": "«Нейрофото»", **{k: f"«{v[1]}»" for k, v in HOOKS.items()}}
         lines += ["", "A/B-тест:"] + [f"  {names.get(v['name'], v['name'])}: {v['pins']} пинов, "
-                                       f"{v['outbound']} переходов, CTR {v['ctr']}%" for v in ab]
+                                       f"показы {stats.fmt(v['impressions'])}, клики {stats.fmt(v['clicks'])}, CTR {stats.fmt(v['ctr'], '%')}" for v in ab]
     fm = stats.by("format", 7)
     if len(fm) > 1:
-        lines += ["", "Формат:"] + [f"  {v['name']}: {v['pins']} пинов, {v['outbound']} переходов, CTR {v['ctr']}%"
+        lines += ["", "Формат:"] + [f"  {v['name']}: {v['pins']} пинов, показы {stats.fmt(v['impressions'])}, клики {stats.fmt(v['clicks'])}, CTR {stats.fmt(v['ctr'], '%')}"
                                     for v in fm]
     upd = db.get_state("stats_updated")
     if upd:
@@ -204,7 +208,7 @@ def stats_text() -> str:
 
 
 def dashboard_url() -> str:
-    return f'{env("PUBLIC_BASE_URL").rstrip("/")}/{env("ADMIN_SECRET")}/dashboard'
+    return f'{env("PUBLIC_BASE_URL").rstrip("/")}/mini'
 
 
 # ---------- commands ----------
@@ -382,13 +386,20 @@ def diagnostics() -> dict:
             "handler_error": db.get_state("tg_handler_error")}
 
 
+def _dashboard_button():
+    if not dashboard_url().startswith("https://"):
+        return {"text": B_DASH, "callback_data": "ui:dashboard"}
+    return {"text": "📈 Открыть дашборд", "web_app": {"url": dashboard_url()}}
+
+
 def _settings(chat: str) -> None:
     switch = ("Выключить A/B", "ui:ab_off") if _ab_enabled() else ("Включить A/B", "ui:ab_on")
+    markup = _inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
+                     [(B_VIDEO, "ui:videos"), switch],
+                     [(B_HELP, "ui:help"), (B_HOME, "ui:home")])
+    markup["inline_keyboard"].insert(0, [_dashboard_button()])
     send("⚙️ Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
-         "A/B-тест меняет оформление пинов для всех аккаунтов.", chat,
-         reply_markup=_inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
-                              [(B_VIDEO, "ui:videos"), switch],
-                              [(B_DASH, "ui:dashboard"), (B_HELP, "ui:help")], [(B_HOME, "ui:home")]))
+         "A/B-тест меняет оформление пинов для всех аккаунтов.", chat, reply_markup=markup)
 
 
 def _video_prompt(vid, msg, chat):
@@ -451,7 +462,7 @@ def _command(chat, text):
     if text in (B_HOME, "/home", "/start", "/menu", B_CANCEL, "/cancel"):
         send(_overview(), chat)
     elif text in (B_STATS, "/stats"):
-        send(stats_text(), chat)
+        send(stats_text(), chat, reply_markup={"inline_keyboard": [[_dashboard_button()]]})
     elif text in (B_POSTS, "/posts"):
         with db.conn() as c:
             pins = c.execute("SELECT title, account_id, created_at, pin_id FROM posts "
@@ -486,10 +497,10 @@ def _command(chat, text):
         db.set_state("paused", "1" if pause else "0")
         send(_mode() + "\nИзменение касается расписания всех аккаунтов.", chat)
     elif text in (B_DASH, "/dashboard"):
-        if not env("ADMIN_SECRET") or not env("PUBLIC_BASE_URL").startswith("https://"):
+        if not env("PUBLIC_BASE_URL").startswith("https://"):
             return send("Защищённая ссылка пока недоступна.", chat)
-        send("Личная панель Pinterest. Не пересылайте эту ссылку.", chat, protect_content=True,
-             reply_markup={"inline_keyboard": [[{"text": "Открыть панель", "url": dashboard_url()}]]})
+        send("Аналитика Pinterest · выберите аккаунт и период в приложении.", chat,
+             reply_markup={"inline_keyboard": [[_dashboard_button()]]})
     elif text in (B_AB, "/ab"):
         _toggle_ab(chat)
     elif text in (B_LIMIT, "/limit"):
