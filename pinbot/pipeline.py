@@ -3,6 +3,7 @@ import datetime as dt
 import re
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import db, overlay, texts
 from .pinterest import Client
@@ -48,8 +49,9 @@ def collect_all(cfg: dict | None = None) -> int:
     return collect(chans)
 
 
-def _posts_today(c, account_id: str) -> int:
-    start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
+def _posts_today(c, account_id: str, timezone="UTC") -> int:
+    now = dt.datetime.now(ZoneInfo(timezone))
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' "
                      "AND created_at>=?", (account_id, start)).fetchone()[0]
 
@@ -69,9 +71,16 @@ def hard_cap(acc: dict, today: dt.date | None = None) -> int:
     if not isinstance(cap, dict):
         return int(cap)
     today = today or dt.date.today()
-    if not (db.get_state(f"cap_from:{acc['id']}") or cap.get("from")):  # e.g. an account added in the bot
-        db.set_state(f"cap_from:{acc['id']}", today.isoformat())
-    start = dt.date.fromisoformat(db.get_state(f"cap_from:{acc['id']}") or cap["from"])
+    block = db.get_state(f"cap_from:{acc['id']}")
+    if acc.get("plan_since") and (not block or block < acc["plan_since"]):
+        # The revised target supersedes only the previous ramp. A new block
+        # on or after the revision always starts the account's recovery plan.
+        return int(cap["max"])
+    first = block or cap.get("from")
+    if not first:
+        first = today.isoformat()
+        db.set_state(f"cap_from:{acc['id']}", first)
+    start = dt.date.fromisoformat(first)
     days = (today - start).days - cap.get("hold_days", 7)
     steps = days // cap.get("every_days", 3) + 1 if days >= 0 else 0
     return int(min(cap.get("max", 100), cap["start"] + steps * cap.get("step", 10)))
@@ -114,8 +123,25 @@ def is_due(acc: dict, now: dt.datetime) -> bool:
         if a <= now <= b:
             with db.conn() as c:
                 done = _since(c, acc["id"], a.timestamp())
+                if count and acc.get("plan_since"):
+                    # Skip missed slots instead of posting back-to-back after deployment.
+                    span = (b-a) / count
+                    slot = min(count-1, (now-a)//span)
+                    if _since(c, acc["id"], (a+span*slot).timestamp()):
+                        return False
+                    if _since(c, acc["id"], (now-span*0.8).timestamp()):
+                        return False
             return done < min(count, count * (now - a) / (b - a) + 1)
     return False
+
+
+def stock(c, acc):
+    """Unused photos from this profile's own channels, including headline fallback."""
+    channels = acc.get("sources") or []
+    clause = " AND f.channel IN (" + ",".join("?" * len(channels)) + ")" if channels else ""
+    return c.execute("""SELECT count(*) FROM photos f WHERE NOT EXISTS (
+                     SELECT 1 FROM posts p WHERE p.account_id=? AND p.status='posted'
+                     AND p.photo_id=f.id)""" + clause, (acc["id"], *channels)).fetchone()[0]
 
 
 def _pick_photo(c, account_id: str, need_prompt: bool = False, channels: list | None = None):
@@ -167,7 +193,9 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
     if db.get_state("paused") == "1" and force_dry is None:
         return {"account": account_id, "status": "paused"}
     with db.conn() as c:
-        if force_dry is None and _posts_today(c, account_id) >= daily_limit(acc) + night_count(acc):
+        if not dry and float(db.get_state(f"cooldown:{account_id}") or 0) > time.time():
+            return {"account": account_id, "status": "cooldown"}
+        if force_dry is None and _posts_today(c, account_id, cfg.get("timezone", "UTC")) >= daily_limit(acc) + night_count(acc):
             return {"account": account_id, "status": "daily_limit"}
         style = cfg.get("overlay", {}).get("style")
         variant = variant or choose_variant(acc)
@@ -218,7 +246,8 @@ def run_once(account_id: str, force_dry: bool | None = None, variant: str | None
             result["error"] = error
             if re.search(r"hit a block|rate limit|combat spam", error, re.I):  # Pinterest anti-spam: rest a day
                 db.set_state(f"cooldown:{account_id}", time.time() + 24 * 3600)
-                db.set_state(f"cap_from:{account_id}", dt.date.today().isoformat())  # slow ramp starts again
+                local_day = dt.datetime.now(ZoneInfo(cfg.get("timezone","UTC"))).date()
+                db.set_state(f"cap_from:{account_id}", local_day.isoformat())  # slow ramp starts again
                 result["cooldown"] = True
     with db.conn() as c:
         c.execute("INSERT OR REPLACE INTO posts(account_id,photo_id,status,title,description,overlay,pin_id,"

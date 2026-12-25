@@ -51,6 +51,12 @@ def load_config() -> dict:
     return cfg
 
 
+def limit_key(acc):
+    """Keep earlier manual limits intact when a new posting plan takes effect."""
+    key = f"limit:{acc['id']}"
+    return key + ":" + acc["plan_since"] if acc.get("plan_since") else key
+
+
 def _apply_bot_settings(cfg: dict) -> None:
     """Settings changed from the Telegram bot live in the database, so a code update does not reset them:
     extra Pinterest accounts (they copy the main account's boards, link and look), pins per day, A/B on/off."""
@@ -65,7 +71,9 @@ def _apply_bot_settings(cfg: dict) -> None:
         acc.update((cfg.get("account_overrides") or {}).get(acc["id"], {}))
     ab = db.get_state("ab_hook")
     for acc in cfg.get("accounts", []):
-        lim = db.get_state(f"limit:{acc['id']}")
+        lim = db.get_state(limit_key(acc))
+        if acc.get("plan_since") and lim is None and db.get_state(f"limit:{acc['id']}") == "0":
+            lim = 0  # an explicitly disabled account must stay disabled
         if lim not in (None, ""):
             acc["limit_override"] = int(lim)
         if ab == "0":

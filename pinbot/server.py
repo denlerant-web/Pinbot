@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from . import db, pinterest, scheduler, miniapp, trends
-from .pipeline import collect_all, run_once
+from .pipeline import collect_all, run_once, stock
 from .settings import api_base, dry_run, env, load_config
 
 logging.basicConfig(level=logging.INFO)
@@ -65,9 +65,16 @@ def status() -> dict:
             "SELECT account_id,status,title,pin_id,error,datetime(created_at,'unixepoch') AS at "
             "FROM posts ORDER BY id DESC LIMIT 15")]
         photos = c.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+    from .pipeline import daily_limit, _posts_today
+    cfg = load_config()
     accs = []
-    for acc in load_config()["accounts"]:
+    plan = {}
+    for acc in cfg["accounts"]:
         a = acc["id"]
+        with db.conn() as c:
+            plan[a] = {"daily_limit": daily_limit(acc), "unused_photos": stock(c, acc),
+                       "posted_today": _posts_today(c, a, cfg.get("timezone", "UTC")),
+                       "cooldown_until": db.get_state("cooldown:" + a)}
         if acc.get("composio_account"):
             accs.append({"id": a, "publisher": "composio", "composio_account": acc["composio_account"],
                          "check": "call check_pinterest"})
@@ -82,7 +89,7 @@ def status() -> dict:
     except OSError:
         version = "?"
     from . import composio_publisher as cpub
-    return {"version": version, "composio_project_key": (cpub.project_key()[:3] + "…") if cpub.project_key() else "missing",
+    return {"version": version, "posting_plan": plan, "composio_project_key": (cpub.project_key()[:3] + "…") if cpub.project_key() else "missing",
             "composio_connect_key": (cpub.connect_key()[:3] + "…") if cpub.connect_key() else "missing",
             "composio_route": db.get_state("composio_route"),
             "composio_project_error": db.get_state("composio_project_error"),
@@ -181,18 +188,15 @@ def _dashboard_html() -> str:
     now = dt.datetime.now(tz)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     with db.conn() as c:
-        total_photos = c.execute("SELECT COUNT(*) FROM photos WHERE prompt!=''").fetchone()[0]
         errs = c.execute("SELECT created_at, error FROM posts WHERE status='error' AND created_at>=? "
                          "ORDER BY id DESC LIMIT 5", (now.timestamp() - 3600,)).fetchall()
         cards = []
         for acc in cfg["accounts"]:
             posted = c.execute("SELECT COUNT(*) FROM posts WHERE account_id=? AND status='posted' AND created_at>=?",
                                (acc["id"], start)).fetchone()[0]
-            used = c.execute("SELECT COUNT(DISTINCT photo_id) FROM posts WHERE account_id=? AND status='posted'",
-                             (acc["id"],)).fetchone()[0]
             cards.append(f"<div class=card><div class=k>{html.escape(acc['id'])} · сегодня</div>"
                          f"<div class=v>{posted}<small> / {daily_limit(acc)}</small></div>"
-                         f"<div class=k>фото в запасе: {max(0, total_photos - used)}</div></div>")
+                         f"<div class=k>фото в запасе: {stock(c, acc)}</div></div>")
     mode = "✅ публикация включена" if not dry_run() else "🧪 тестовый режим"
     if db.get_state("paused") == "1":
         mode = "⏸ на паузе"
