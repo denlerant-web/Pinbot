@@ -63,6 +63,17 @@ new_account:
   hard_cap: {start: 8, hold_days: 7, step: 3, every_days: 3, max: 30}   # new accounts: slower
   repins_per_day: 3
 
+# Updated daily photo plan for these profiles only. A new block restarts recovery.
+account_overrides:
+  alice_neuro:
+    plan_since: "2026-12-25"
+    max_per_day: 50
+    hard_cap: {start: 30, hold_days: 7, step: 10, every_days: 3, max: 50}
+  adelneuro:
+    plan_since: "2026-12-25"
+    max_per_day: 50
+    hard_cap: {start: 8, hold_days: 7, step: 3, every_days: 3, max: 50}
+
 # Saving other people's pins (Denis asked 2026-12-18): spread over the posting window.
 repins:
   per_day: 5                        # per account (was 15 before the 2026-12-20 block); an account can set repins_per_day

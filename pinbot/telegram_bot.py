@@ -16,7 +16,7 @@ import time
 import httpx
 
 from . import db
-from .settings import dry_run, env, load_config
+from .settings import dry_run, env, load_config, limit_key
 
 log = logging.getLogger("pinbot.tg")
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -231,7 +231,7 @@ def _set_limit(text: str, chat: str) -> None:
     from .pipeline import daily_limit, night_count
     a = next(a for a in _accounts() if a["id"] == acc)
     effective = daily_limit({**a, "limit_override": n})
-    db.set_state(f"limit:{acc}", n)
+    db.set_state(limit_key(a), n)
     _waiting.pop(chat, None)
     msg = f"✓ {acc}  ·  Дневной лимит сохранён: {n}."
     if effective != n:
