@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db
+from . import db, crm
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -35,7 +35,7 @@ def _keyboard(chat):
         keys = [[B_CANCEL, B_HOME]]
     else:
         switch = B_RESUME if db.get_state("paused") == "1" else B_PAUSE
-        keys = [[B_HOME, B_STATS], [B_PLAN, switch], [B_POSTS, B_SETTINGS]]
+        keys = [[B_HOME, B_STATS], [B_PLAN, switch], [crm.MENU, crm.REPORT], [B_POSTS, B_SETTINGS]]
     return {"keyboard": keys, "resize_keyboard": True, "is_persistent": True}
 
 
@@ -391,7 +391,7 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
 
 def diagnostics() -> dict:
     chat = owner()
-    return {"menu_version": 2, "buttons": _keyboard(chat)["keyboard"],
+    return {"menu_version": 3, "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": _keyboard(chat)["keyboard"],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
 
@@ -442,6 +442,10 @@ def _callback(q):
     if not chat or chat != owner() or origin.get("type") != "private" or str(origin.get("id")) != chat:
         return
     action, _, value = q.get("data", "").partition(":")
+    if action == "crm":
+        return crm.click(chat, value, q.get("message", {}).get("message_id"))
+    if action == "ui" and _waiting.get(chat) == "crm":
+        crm.clear(chat)
     if action in ("post", "cancel"):
         pending = _pending.get(chat)
         if not pending or pending[0] != value:
@@ -468,11 +472,48 @@ def _callback(q):
         _command(chat, "/" + value)
 
 
+def _register_commands():
+    """Only show the CRM command menu in the owner's private Telegram chat."""
+    chat = owner()
+    if not chat or not token():
+        return
+    commands = {**crm.COMMANDS, "menu":"Главное меню", "stats":"Статистика Pinterest",
+                "posts":"Последние пины", "schedule":"Расписание", "trends":"Видеотренды",
+                "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
+                "help":"Команды и примеры", "cancel":"Отменить ввод"}
+    scope = {"type":"chat","chat_id":chat}
+    try:
+        existing = _call("getMyCommands",scope=scope)
+        for item in existing:
+            commands.setdefault(item["command"],item["description"])
+        if len(commands)>100:
+            raise ValueError("Too many existing commands")
+        menu = [{"command":name,"description":label} for name,label in commands.items()]
+        if existing!=menu:
+            _call("setMyCommands",scope=scope,commands=menu)
+        db.set_state("tg_crm_commands","ready")
+    except Exception as exc:
+        db.set_state("tg_crm_commands",type(exc).__name__)
+
+
 def _command(chat, text):
+    if text in (crm.REPORT, "/summary"):
+        return crm.summary(chat)
+    crm.clear(chat)
     _waiting.pop(chat, None)
     _pending.pop(chat, None)
+    if text.startswith("/"):
+        parts = text[1:].split(maxsplit=1)
+        if parts:
+            cmd, _, target = parts[0].lower().partition("@")
+            if target and target != (db.get_state("tg_me") or "").lower():
+                return
+            if cmd in crm.COMMANDS:
+                return crm.command(chat,cmd,parts[1] if len(parts)>1 else "")
     if text in (B_HOME, "/home", "/start", "/menu", B_CANCEL, "/cancel"):
         send(_overview(), chat)
+    elif text in (crm.MENU, "/crm"):
+        crm.home(chat)
     elif text in (B_STATS, "/stats"):
         send(stats_text(), chat, reply_markup={"inline_keyboard": [[_dashboard_button()]]})
     elif text in (B_POSTS, "/posts"):
@@ -498,6 +539,16 @@ def _command(chat, text):
         _settings(chat)
     elif text in (B_HELP, "/help"):
         send("💬 Как пользоваться ботом\n\n"
+             "/crm — контакты     /summary — сводка\n"
+             "/new — заполнить по шагам или сразу сохранить со статусом «Написал»\n"
+             "/new @username instagram.com/profile\n"
+             "/find — поиск     /tasks — задачи\n"
+             "/remind @username — выбрать действие и время\n\n"
+             "Сменить статус по нику Telegram\n"
+             "/wrote @username — написал, напомнить завтра\n"
+             "/talk @username — переговоры\n"
+             "/deal @username — сотрудничество, проверить через день\n"
+             "/reject @username — отказ\n\n"
              "Обзор — план на сегодня и последние публикации.\n"
              "Статистика — результаты пинов за неделю.\n"
              "Расписание — дневные и ночные окна.\n"
@@ -557,6 +608,7 @@ def handle(update: dict) -> None:
             return send("Для первого входа нужен код владельца TG_CLAIM_CODE. "
                         "Отправьте только код в этом чате.", chat, reply_markup={"remove_keyboard": True})
         db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
+        _register_commands()
         text = "/start"
     elif chat != current:
         return
@@ -564,18 +616,23 @@ def handle(update: dict) -> None:
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
                                .startswith("video/") else None)
     if vid:
+        crm.clear(chat)
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
         return _video_prompt(vid, msg, chat)
     if text.startswith("/start "):
         text = "/start"
     if text.startswith("/") or text in (B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,
-                                         B_DASH, B_PAUSE, B_RESUME, B_LIMIT, B_ADD, B_AB, B_VIDEO):
+                                         B_DASH, B_PAUSE, B_RESUME, B_LIMIT, B_ADD, B_AB, B_VIDEO, crm.MENU, crm.REPORT):
         return _command(chat, text)
     if chat in _waiting:
         if not text:
             return send("Пришлите текст или нажмите «Отмена».", chat)
+        if _waiting[chat] == "crm":
+            return crm.answer(chat, text)
         return {"limit": _set_limit, "add": _add_account, "videos": _video_edit}[_waiting[chat]](text, chat)
+    if crm.quick(chat, text):
+        return
     send("Нажмите «Обзор» или выберите раздел в меню.", chat)
 
 
@@ -589,6 +646,7 @@ def _loop() -> None:
             db.set_state("tg_error", f"webhook set: {hook.split('/')[2] if '//' in hook else hook}"[:200])
     except Exception as e:
         db.set_state("tg_error", f"start: {type(e).__name__}")
+    _register_commands()
     while True:
         try:
             updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
