@@ -66,6 +66,9 @@ def build() -> BackgroundScheduler:
     cfg = load_config()
     tz = cfg.get("timezone", "UTC")
     s = BackgroundScheduler(timezone=tz)
+    from . import crm
+    s.add_job(crm.tick, IntervalTrigger(minutes=1), id="crm_reminders", max_instances=1,
+              coalesce=True, misfire_grace_time=60)
     s.add_job(_collect, IntervalTrigger(hours=2), id="collect", next_run_time=datetime.datetime.now(datetime.timezone.utc))
     def _tick() -> None:
         import zoneinfo

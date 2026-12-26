@@ -1,0 +1,286 @@
+import datetime as dt
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from pinbot import crm, db, telegram_bot as tg
+
+
+@pytest.fixture
+def bot(tmp_path,monkeypatch):
+    monkeypatch.setattr(db,"DATA",tmp_path)
+    monkeypatch.setenv("TG_CLAIM_CODE","test")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN","offline")
+    monkeypatch.setattr(tg,"_waiting",{})
+    monkeypatch.setattr(tg,"_pending",{})
+    monkeypatch.setattr(crm,"forms",{})
+    monkeypatch.setattr(tg,"_accounts",lambda:[])
+    monkeypatch.setattr(tg,"load_config",lambda:{"timezone":"Europe/Moscow"})
+    monkeypatch.setattr(tg,"dry_run",lambda:True)
+    db.set_state("tg_owner",json.dumps({"id":"42","code":"test"}))
+    calls = []
+    def fake(method,**kw):
+        if method=="answerCallbackQuery":
+            return True
+        assert method in ("sendMessage","editMessageText")
+        assert str(kw["chat_id"])=="42" and len(kw["text"])<4096
+        for row in kw["reply_markup"].get("inline_keyboard",[]):
+            for b in row:
+                assert len(b["callback_data"].encode())<=64
+        calls.append(kw)
+    monkeypatch.setattr(tg,"_call",fake)
+    monkeypatch.setattr(crm.time,"sleep",lambda s:None)
+    current=[dt.datetime(2026,12,30,15,12,tzinfo=crm.ZONE)]
+    monkeypatch.setattr(crm,"now",lambda:current[0])
+    return calls,current
+
+
+def say(text,uid=42):
+    tg.handle({"message":{"chat":{"type":"private","id":uid},"from":{"id":uid},"text":text}})
+
+
+def btn(calls,name):
+    return next(b["callback_data"] for row in calls[-1]["reply_markup"]["inline_keyboard"]
+                for b in row if name in b["text"])
+
+
+def click(data,uid=42,kind="private"):
+    tg.handle({"callback_query":{"id":"a","from":{"id":uid},"data":data,
+                                "message":{"chat":{"id":uid,"type":kind},"message_id":12}}})
+
+
+def press(calls,*names):
+    for name in names:
+        click(btn(calls,name))
+
+
+def create(bot,stage="Написал",name="anna_user"):
+    say(f"@{name}\nhttps://www.instagram.com/{name}.ai/?igsh=abc")
+    press(bot[0],stage)
+
+
+def test_quick_and_daily(bot):
+    calls,clock=bot
+    create(bot)
+    assert "31.12 в 10:00" in calls[-1]["text"]
+    assert crm.select("42",1)["ig"]=="anna_user.ai"
+    say("/summary")
+    assert "<b>" in calls[-1]["text"] and "<i>" in calls[-1]["text"]
+    assert calls[-1]["parse_mode"]=="HTML"
+    calls.clear()
+    clock[0]=clock[0].replace(day=31,hour=9,minute=59)
+    crm.tick()
+    assert not calls
+    clock[0]+=dt.timedelta(minutes=1)
+    db.set_state("paused","1")
+    crm.tick()
+    crm.tick()
+    assert len(calls)==1 and "Написать ещё раз" in calls[0]["text"] and "anna_user" in calls[0]["text"]
+    press(calls,"Открыть","Изменить статус","Сотрудничество")
+    assert "02.01 в 10:00" in calls[-1]["text"]
+    clock[0]+=dt.timedelta(days=1)
+    crm.tick()
+    assert "Проконтролировать" not in calls[-1]["text"]
+    clock[0]+=dt.timedelta(days=1)
+    crm.tick()
+    assert "проконтролировать" in calls[-1]["text"].lower()
+    press(calls,"Открыть","Готово")
+    assert crm.select("42",1)["stage"]==2 and not crm.select("42",1)["due"]
+
+
+def test_separate_fields_search_change_cancel(bot):
+    calls,_=bot
+    say("/crm")
+    press(calls,"Новый")
+    say("https://t.me/anya_22")
+    say("https://instagram.com/reel/123/")
+    assert not crm.select("42",1)
+    say("instagram.com/Anna.news?igsh=xyz")
+    press(calls,"Переговоры")
+    assert not crm.select("42",1)["due"]
+    say(crm.MENU)
+    press(calls,"Найти")
+    say("news")
+    press(calls,"Исправить","Instagram")
+    say("anna.new")
+    assert crm.select("42",1)["ig"]=="anna.new"
+    press(calls,"Напомнить","Проконсультировать","Своя дата")
+    say("31.02 10:00")
+    assert "будущую" in calls[-1]["text"]
+    say("31.12 14:30")
+    assert "Проконсультировать" in calls[-1]["text"]
+    press(calls,"Изменить статус","Отказ")
+    assert crm.select("42",1)["due"] is None
+    press(calls,"Исправить","Удалить контакт","Да, удалить")
+    assert not crm.select("42",1)
+    say("/crm")
+    press(calls,"Новый")
+    say("/cancel")
+    assert "42" not in crm.forms
+
+
+def test_owner_only_no_lost_updates(bot):
+    calls,_=bot
+    say("/crm",9)
+    click("crm:home",9)
+    click("crm:home",42,"group")
+    assert not calls
+    say("@Alice_77 instagram.com/ALICE.ai")
+    stale=btn(calls,"Отказ")
+    press(calls,"Написал")
+    click(stale)
+    assert crm.select("42",1)["stage"]==0
+    say("@alice_77 instagram.com/other")
+    assert "уже есть" in calls[-1]["text"]
+    say("@bob_999 instagram.com/alice.AI/")
+    assert "уже есть" in calls[-1]["text"]
+    assert not crm.select("42",2)
+    assert not crm.select("77",1)
+    click("crm:set:1:1:3",uid=77)
+    assert crm.select("42",1)["stage"]==0
+    click("crm:later:1:1")
+    click("crm:set:1:1:3")
+    assert crm.select("42",1)["stage"]==0
+    assert "alice_77" not in str(tg.diagnostics()).lower()
+
+
+def test_custom_delivery_retry_and_snooze(bot,monkeypatch):
+    calls,clock=bot
+    create(bot,"Переговоры")
+    press(calls,"Напомнить","Проконсультировать","Через час")
+    calls.clear()
+    clock[0]+=dt.timedelta(hours=1)
+    original=tg._call
+    monkeypatch.setattr(tg,"_call",Mock(side_effect=RuntimeError("telegram offline")))
+    with pytest.raises(RuntimeError):
+        crm._deliver()
+    monkeypatch.setattr(tg,"_call",original)
+    crm.tick()
+    assert not calls
+    clock[0]+=dt.timedelta(minutes=6)
+    crm.tick()
+    crm.tick()
+    assert len(calls)==1 and "Проконсультировать" in calls[0]["text"]
+    press(calls,"На завтра")
+    assert "31.12 в 10:00" in calls[-1]["text"]
+
+
+def test_pages_and_report(bot):
+    calls,clock=bot
+    for i in range(13):
+        create(bot,name=f"contact_{i}")
+    say("/crm")
+    press(calls,"Написал","Далее")
+    assert "Страница 2 из 3" in calls[-1]["text"]
+    clock[0]+=dt.timedelta(days=2)
+    say(crm.REPORT)
+    assert "Просрочено · 13" in calls[-1]["text"]
+    assert "Ещё 9" in calls[-1]["text"]
+    press(calls,"Все задачи","Далее","Далее")
+    assert "Страница 3 из 3" in calls[-1]["text"]
+    say("/menu")
+    assert [crm.MENU,crm.REPORT] in calls[-1]["reply_markup"]["keyboard"]
+
+
+def test_invalid_profiles(bot):
+    assert not crm.pair("@anna https://instagram.com/p/abc/")
+    assert not crm.pair("@anna https://instagram.com.evil/test")
+    assert not crm.pair("@anna instagram.com/abc<x>")
+    assert crm.pair("instagram.com/abc t.me/anna")==("anna","abc")
+    assert not crm.parse_handle("https://t.me/+abcdef","tg")
+    assert crm.custom_time("01.01 10:30")==crm.stamp(dt.date(2027,1,1),10,30)
+
+
+def test_scheduler(bot,monkeypatch):
+    from pinbot import scheduler
+    monkeypatch.setattr(scheduler,"load_config",lambda:{"timezone":"Europe/Moscow","accounts":[]})
+    job=scheduler.build().get_job("crm_reminders")
+    assert job.func is crm.tick
+    assert job.trigger.interval.total_seconds()==60
+    assert job.max_instances==1
+    crm.tick()
+    assert not bot[0]
+
+
+def test_morning_retry_after_restart(bot,monkeypatch):
+    calls,clock=bot
+    create(bot)
+    clock[0]+=dt.timedelta(days=1)
+    original=tg._call
+    monkeypatch.setattr(tg,"_call",Mock(side_effect=RuntimeError("telegram offline")))
+    with pytest.raises(RuntimeError):
+        crm._deliver()
+    calls.clear()
+    monkeypatch.setattr(tg,"_call",original)
+    crm.forms.clear()
+    crm.tick()
+    assert not calls
+    clock[0]+=dt.timedelta(minutes=6)
+    crm.tick()
+    crm.tick()
+    assert len(calls)==1 and "Написать ещё раз" in calls[0]["text"]
+
+
+def test_overdue_and_today_same_report(bot):
+    calls,clock=bot
+    create(bot,name="past_user")
+    clock[0]+=dt.timedelta(days=1)
+    create(bot,name="todays_user")
+    clock[0]+=dt.timedelta(days=1)
+    say("/summary")
+    msg=calls[-1]["text"]
+    assert msg.index("Просрочено")<msg.index("past_user")<msg.index("Сегодня")<msg.index("todays_user")
+    assert msg.count("<b>")==msg.count("</b>")
+    assert msg.count("<i>")==msg.count("</i>")
+    press(calls,"Открыть · @todays_user")
+    assert not calls[-1].get("message_id")
+
+
+def test_quick_commands(bot):
+    calls,clock=bot
+    say("/new @anna_user https://www.instagram.com/anna.ai/?igsh=a")
+    assert crm.select("42",1)["stage"]==0 and "31.12" in calls[-1]["text"]
+    say("/new @ANNA_USER instagram.com/other")
+    assert "уже есть" in calls[-1]["text"]
+    say("/talk @anna_user")
+    assert crm.select("42",1)["stage"]==1 and not crm.select("42",1)["due"]
+    say("/remind @anna_user")
+    press(calls,"Проконсультировать","Через час")
+    assert "16:12" in calls[-1]["text"]
+    say("/deal")
+    say("@anna_user")
+    assert "01.01" in calls[-1]["text"]
+    say("/tasks")
+    assert "проконтролировать" in calls[-1]["text"].lower()
+    say("/reject t.me/anna_user")
+    assert not crm.select("42",1)["due"]
+    say("/wrote @anna_user")
+    assert "31.12" in calls[-1]["text"]
+    say("/find anna.ai")
+    assert "@anna_user" in calls[-1]["text"]
+    say("/deal @unknown")
+    assert "не найден" in calls[-1]["text"]
+    assert crm.select("42",1)["stage"]==0
+    say("/new")
+    say("@user2")
+    say("instagram.com/user2")
+    press(calls,"Переговоры")
+    assert crm.select("42",2)["stage"]==1
+
+
+def test_registration(bot,monkeypatch):
+    legacy={"command":"existing","description":"Другая команда"}
+    calls=Mock(side_effect=[[legacy],True])
+    monkeypatch.setattr(tg,"_call",calls)
+    tg._register_commands()
+    assert calls.call_args.args[0]=="setMyCommands"
+    assert calls.call_args.kwargs["scope"]=={"type":"chat","chat_id":"42"}
+    menu=calls.call_args.kwargs["commands"]
+    assert legacy in menu
+    assert set(crm.COMMANDS)<={i["command"] for i in menu}
+    assert len(menu)==len({i["command"] for i in menu})
+    assert db.get_state("tg_crm_commands")=="ready"
+    db.set_state("tg_owner","")
+    tg._register_commands()
+    assert calls.call_count==2
