@@ -7,8 +7,7 @@ main{max-width:660px;margin:auto;padding:18px 16px calc(28px + env(safe-area-ins
 section,.box{border-radius:20px;padding:16px;background:var(--surface)}.hero{background:linear-gradient(125deg,#801a3b,#be2441 65%,#d9444a);color:white;overflow:hidden}.hero small{color:#ffe7eb}.hero b{display:block;font-size:38px;letter-spacing:-1px;line-height:1.13;margin:6px 0}.hero .badge{background:#ffffff21;padding:6px 10px;border-radius:16px;font-size:13px}.spark{display:flex;align-items:flex-end;gap:4px;height:80px;margin:12px 0 5px}.col{flex:1;display:grid;align-content:end;height:100%;border-bottom:1px solid #ffffff50}.bar{background:#fff;border-radius:4px 4px 0 0}.empty{background:#ffffff45;height:2px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:10px 0}.box{padding:13px 15px;border-radius:16px}.box strong{display:block;font-size:24px;letter-spacing:-.5px}.note{margin:12px 3px}.results{margin:18px 0 10px}.results select{flex:none;font-size:14px;max-width:51%}.card{padding:13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.card:first-child{padding-top:0}.card:last-child{padding-bottom:0;border-bottom:none}.card a,.card b{display:block;color:inherit;text-decoration:none;font-weight:600;margin:4px 0}.card a:after{content:" ›";color:var(--red)}.metrics{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:13px}.metrics strong{color:var(--text)}#more{width:100%;margin-top:8px;color:var(--red)}#notice{padding:20px;margin-top:18px;background:var(--surface);border-radius:18px}#alert{color:var(--red)}#updated{margin-top:18px}.legend{font-size:12px;color:#ffe7eb;margin-top:6px}
 
 [hidden]{display:none!important}
-main{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:660px;display:grid;grid-template-columns:repeat(5,1fr);background:var(--surface);padding:7px 4px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line);z-index:3}
+nav{display:grid;background:var(--surface);z-index:3}
 nav button{font-size:11px;display:grid;justify-items:center;gap:4px;padding:5px 0;min-width:0;font-weight:600;color:var(--muted)}
 nav button[aria-current=true],.active{color:var(--red);background:var(--soft)}
 svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
@@ -113,10 +112,17 @@ nav button{font-size:12px;padding:7px 0;border-radius:14px}
 
 :root{color-scheme:light;--bg:#EBECEF;--surface:#fff;--text:#101012;--line:#e7e7ec;--muted:#6b6c74;--brand:#8C2745;--red:var(--brand);--jade:var(--brand);--accent:var(--brand);--tint:#f5e6eb;--ink:white;--soft:var(--tint);--blue:#424561;--cool:#eaeaf0;--warm:var(--tint);--amber:var(--brand)}
 body{font-family:-apple-system,BlinkMacSystemFont,"Open Sans",sans-serif;letter-spacing:-.02em;-webkit-tap-highlight-color:transparent}
-main{max-width:430px;padding:0 14px calc(110px + env(safe-area-inset-bottom))}
+/* Keep the Telegram frame still. Only the content between the two bars scrolls. */
+html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+body{position:fixed;inset:0;height:var(--tg-viewport-stable-height,100%);-webkit-text-size-adjust:100%}
+main{max-width:430px;height:100%;display:flex;flex-direction:column;padding:0 14px calc(14px + env(safe-area-inset-bottom))}
+.masthead,header,nav{flex:none}
+#content{flex:1 1 0;min-height:0;overflow:auto;overflow-x:hidden;overscroll-behavior:none;scrollbar-width:none;container-type:size}
+#content::-webkit-scrollbar{display:none}
+#content,dialog,.diary{overscroll-behavior:none}
+body:has(dialog[open]) #content{overflow:hidden}
 button,select,input{font-family:inherit;letter-spacing:inherit;border-radius:99px}
-button{transition:transform .15s,background .2s,color .2s}
-button:active{transform:scale(.975);opacity:.85}
+button:active{opacity:.85}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #b4365f;outline-offset:1px}
 .masthead{display:flex;align-items:center;height:56px;gap:8px}
 .logo{margin-right:auto;letter-spacing:.16em;font-size:13px;font-weight:750;color:var(--brand)}
@@ -135,7 +141,7 @@ section,#people,.hero{border-radius:34px;padding:20px;background:#fff;color:var(
 .metric .number{margin:10px 0 1px -.03em;font-size:46px;color:var(--brand);font-weight:400}
 .metric svg{width:17px;height:17px}
 .metric small{font-size:13px}
-nav{grid-template-columns:repeat(4,minmax(0,1fr));bottom:calc(14px + env(safe-area-inset-bottom));width:calc(100% - 28px);max-width:402px;border-radius:50px;border:none;padding:6px;gap:0;box-shadow:0 2px 6px #1515240d,0 13px 32px #14141a1c}
+nav{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:10px;border-radius:50px;padding:6px;gap:0;box-shadow:0 2px 6px #1515240d,0 13px 32px #14141a1c}
 nav button{min-height:60px;border-radius:50px;font-size:11px;gap:3px;align-content:center;font-weight:700;padding:4px 0}
 nav button[aria-current=true]{background:var(--brand);color:white;box-shadow:0 5px 12px #8c274546}
 nav svg{width:22px;height:22px}
@@ -185,7 +191,7 @@ nav svg{width:22px;height:22px}
 #trendTabs button{font-size:12px}
 #filters{border-radius:24px}
 @media(max-width:365px){
-  main{padding-inline:10px}nav{width:calc(100% - 20px)}nav button{font-size:10px}
+  main{padding-inline:10px}nav button{font-size:10px}
   .metric{padding:14px}.seg button,#filterbar select,#trendTabs button{font-size:11px}
   #people{padding-inline:12px}.person .initial{width:32px;height:32px;font-size:13px}
   .box{padding:14px 12px}.box small{font-size:11px}#filterbar select{padding-inline:6px}
@@ -200,7 +206,6 @@ nav svg{width:22px;height:22px}
 .person .tag{margin:0}
 .when{margin-top:5px}
 .person{padding-block:14px}
-body[data-page=home] main{padding-bottom:calc(102px + env(safe-area-inset-bottom))}
 
 
 .person .subline{justify-content:space-between}
@@ -210,7 +215,10 @@ body[data-page=home] main{padding-bottom:calc(102px + env(safe-area-inset-bottom
 
 body[data-page=home] .masthead{height:43px;padding-top:6px;margin-inline:4px}
 body[data-page=home] .logo{font-size:12px}
-#overview{gap:10px}
+#overview{display:flex;flex-direction:column;height:100%;gap:10px}
+#overview> :not(.diary){flex:none}
+.diary{min-height:100px;overflow:auto;scrollbar-width:none}
+.diary>.row{position:sticky;top:0;background:var(--surface);z-index:1}
 .greeting{display:grid;grid-template-columns:1fr 47px;align-items:center;margin:0 6px 6px;gap:3px}
 .greeting h2{font-size:clamp(25px,7.7vw,32px);font-weight:600;letter-spacing:-.055em;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .greeting small{font-size:13px;font-weight:500}
@@ -254,8 +262,8 @@ body[data-page=home] .logo{font-size:12px}
   .choiceRow button{font-size:13px}.priority{font-size:12px}.spotText{width:60%}
   .diary h2{font-size:17px}
 }
-@media(max-height:780px){
-  body[data-page=home] .masthead{height:39px}.greeting{margin-bottom:1px}
+@container (height < 680px){
+  .greeting{margin-bottom:1px}
   .greeting h2{font-size:25px}.spotText{min-height:121px}
   .spotlight{padding-block:15px 12px}.slot{min-height:50px}
   .slot:not(:last-child) .point:after{height:34px}
@@ -268,9 +276,7 @@ body[data-page=home] .logo{font-size:12px}
 
 
 .robot{top:5%;width:41%;right:3%}
-@media(max-height:780px){.robot{top:3%;max-width:139px}}
-@media(max-height:730px){
-  body[data-page=home] .masthead{height:34px;padding-top:1px}
+@container (height < 610px){
   .spotText{min-height:115px}
   .slot{min-height:46px}
   .slot:not(:last-child) .point:after{height:30px}
@@ -282,14 +288,36 @@ body[data-page=home] .logo{font-size:12px}
 
 
 .robot{width:min(44%,152px);right:2%;top:3%;transform:none}
-@media(max-height:780px){.robot{max-width:136px}}
-@media(max-height:730px){.robot{max-width:129px}}
+@container (height < 680px){.robot{max-width:136px}}
+@container (height < 610px){.robot{max-width:129px}}
+@container (height < 560px){
+  .greeting{grid-template-columns:minmax(0,1fr) 46px;gap:0}
+  .greeting h2{font-size:22px}
+  .spotlight{padding-block:10px}
+  .spotText{min-height:104px}
+  .handle{margin-top:2px}
+  .robot{max-width:105px}
+  .metric{display:grid;grid-template-columns:1fr auto;align-items:center;padding:11px 14px;border-radius:24px}
+  .metric .row{font-size:14px}
+  .metric svg{display:none}
+  .metric small{font-size:11px;margin:0}
+  #overview .twins .metric .number{font-size:23px;margin:0;grid-column:2;grid-row:1/3}
+}
+@media(max-height:730px){
+  body[data-page=home] .masthead{height:38px;padding-top:0}
+  nav button{min-height:52px}nav{margin-top:7px}
+  main{padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+}
+@media(max-height:480px){
+  .masthead{height:38px}header h1{font-size:22px}header{margin-bottom:6px}
+  nav button{min-height:44px}nav{padding:3px}
+}
 .personRow{position:relative}
 .personRow+.personRow{border-top:1px solid var(--line)}
 .personRow .insta{display:flex;position:absolute;right:24px;top:24px;min-height:40px;padding-left:5px}
 .personRow .subline{padding-right:82px}
 #overview,#partners,main>*{min-width:0}
-#overview{grid-template-columns:minmax(0,1fr)}
+@container (height < 415px){#overview{height:auto}}
 #toast{bottom:calc(100px + env(safe-area-inset-bottom))}
 #overview .metric .number{font-size:clamp(29px,9vw,42px)}
 .hero b,.box strong{overflow-wrap:anywhere}
@@ -299,6 +327,7 @@ body[data-page=home] .logo{font-size:12px}
 </head><body><main>
 <div class="masthead"><div class="logo">ДЖАРВИС</div><button id="reload" aria-label="Обновить">↻</button></div>
 <header><div><h1>Джарвис</h1><small id="state"></small></div></header>
+<div id="content">
 <p id="notice" role="status">Загружаем…</p>
 <div id="overview" hidden></div>
 <div id="partners" hidden>
@@ -308,7 +337,6 @@ body[data-page=home] .logo{font-size:12px}
 <section id="people"></section><button id="morePeople" hidden>Показать ещё</button>
 <small>Напоминания по Москве · Сводка в 10:00</small>
 </div>
-<dialog id="editor" aria-label="Карточка партнёра"></dialog>
 <div id="trendTabs" class="seg" hidden></div>
 <div id="report" hidden>
 <div class="row filter"><select id="account" aria-label="Аккаунт"></select><div id="periods" aria-label="Дни публикации"><button data-days="1">1д</button><button data-days="7">7д</button><button data-days="30">30д</button></div></div>
@@ -339,5 +367,7 @@ body[data-page=home] .logo{font-size:12px}
 <p>Скорость — примерный прирост в пересчёте на час между двумя замерами. Telegram округляет просмотры. Прочерк означает, что данных пока мало или пост вышел из публичной ленты.</p></details>
 </div>
 <div id="prefs" hidden></div>
+</div>
+<dialog id="editor" aria-label="Карточка партнёра"></dialog>
 <nav id="tabs" aria-label="Разделы" hidden></nav>
 <dialog id="detail"></dialog><div id="toast" role="status" hidden></div></main></body></html>
