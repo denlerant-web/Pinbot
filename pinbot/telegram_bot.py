@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db, crm
+from . import db, crm, support
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -49,7 +49,7 @@ def _main_rows():
     return [[{"text": B_PIN, "callback_data":"ui:pinterest"},
              {"text": B_PARTNERS, "callback_data":"crm:home"}],
             [{"text": B_TRENDS, "callback_data":"ui:trends"}, mini_button(B_APP)],
-            [main_button()]]
+            [{"text":"💬 Поддержка", "callback_data":"helpdesk:menu"}, main_button()]]
 
 
 def _keyboard(chat):
@@ -500,7 +500,7 @@ def diagnostics() -> dict:
     chat = owner()
     return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
-            "secondary_enabled": bool(workspace(SECONDARY_ID)),
+            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(),
             "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
@@ -549,9 +549,13 @@ def _callback(q):
         pass
     chat = str(q["from"]["id"])
     origin = q.get("message", {}).get("chat", {})
-    if not chat or not workspace(chat) or origin.get("type") != "private" or str(origin.get("id")) != chat:
+    if not chat or origin.get("type") != "private" or str(origin.get("id")) != chat:
         return
     action, _, value = q.get("data", "").partition(":")
+    if action == "helpdesk" and support.scope(chat):
+        return support.click(chat, value, q.get("message", {}).get("message_id"))
+    if not workspace(chat):
+        return
     if action == "crm":
         return crm.click(chat, value, q.get("message", {}).get("message_id"))
     if action == "ui" and _waiting.get(chat) == "crm":
@@ -607,7 +611,7 @@ def _register_commands(chat=None):
     if not workspace(chat) or not token():
         return
     commands = {"menu":"Главное меню", "pinterest":"Pinterest", "partners":"Партнёры",
-                "trends":"Тренды", "app":"Миниапп", **crm.COMMANDS, "stats":"Статистика Pinterest",
+                "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
@@ -639,6 +643,8 @@ def _command(chat, text, message_id=None):
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            if cmd == "support":
+                return support.menu(chat, message_id)
             if cmd in crm.COMMANDS:
                 return crm.command(chat,cmd,parts[1] if len(parts)>1 else "")
     if text in (B_HOME, B_MAIN, "/home", "/start", "/menu", B_CANCEL, "/cancel", "Главное меню"):
@@ -676,6 +682,7 @@ def _command(chat, text, message_id=None):
     elif text in (B_HELP, "/help"):
         _screen(chat, message_id,
                 "<b>Быстрые команды</b>\n/menu  Главное меню     /app  Миниапп\n\n"
+                "<b>Поддержка</b>\n/support  Обращения и ответы\n\n"
                 "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
                 "/summary  Сводка     /tasks  Задачи\n/remind  Назначить напоминание\n\n"
                 "<b>Добавить контакт</b>\nПришли @ник или t.me/username из любого раздела.\n"
@@ -724,6 +731,15 @@ def _command(chat, text, message_id=None):
 
 
 def handle(update: dict) -> None:
+    if any(key in update for key in support.UPDATES):
+        try:
+            support.handle(update)
+        except Exception as exc:
+            db.set_state("support_error", type(exc).__name__)
+            raise
+        if db.get_state("support_error"):
+            db.set_state("support_error", "")
+        return
     if "my_chat_member" in update:
         return _group_added(update["my_chat_member"])
     if "callback_query" in update:
@@ -734,6 +750,13 @@ def handle(update: dict) -> None:
         return
     text = (msg.get("text") or "").strip()
     current = owner()
+    if current and text.startswith("/start support_"):
+        return support.pair(chat, text)
+    if current and support.scope(chat):
+        if support.edit_reply(chat, msg):
+            return
+        if text.startswith("/start bizChat") or not workspace(chat):
+            return support.menu(chat)
     if not current:
         code = env("TG_CLAIM_CODE").strip()
         claim = text.removeprefix("/start ").strip()
@@ -786,6 +809,7 @@ def _loop() -> None:
         hook = _call("getWebhookInfo").get("url", "")
         db.set_state("tg_me", me.get("username", ""))
         _bind_workspace(me)
+        support.configure(me)
         if hook:  # another service receives this bot's messages; getUpdates would fail
             db.set_state("tg_error", f"webhook set: {hook.split('/')[2] if '//' in hook else hook}"[:200])
     except Exception as e:
@@ -797,7 +821,8 @@ def _loop() -> None:
         _register_app(SECONDARY_ID)
     while True:
         try:
-            updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
+            updates = _call("getUpdates", offset=offset, timeout=50,
+                            allowed_updates=["message", "callback_query", "my_chat_member", *support.UPDATES])
             db.set_state("tg_error", "")
             for u in updates:
                 offset = u["update_id"] + 1

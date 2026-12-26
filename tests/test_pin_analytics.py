@@ -216,7 +216,7 @@ def test_private_menus(local,monkeypatch):
     say(extra,"/start")
     assert menus[str(extra)]["web_app"]["url"]=="https://example.org/mini"
     rows=sent[-1]["reply_markup"]["inline_keyboard"]
-    assert [b["text"] for row in rows for b in row]==[tg.B_PIN,tg.B_PARTNERS,tg.B_TRENDS,tg.B_APP,tg.B_MAIN]
+    assert [b["text"] for row in rows for b in row]==[tg.B_PIN,tg.B_PARTNERS,tg.B_TRENDS,tg.B_APP,"💬 Поддержка",tg.B_MAIN]
     assert rows[1][1]["web_app"]["url"]=="https://example.org/mini"
     say(42,"/new")
     say(extra,"/new @hello_demo instagram.com/example.one")
