@@ -294,7 +294,10 @@ async def oauth_callback(request: Request):
     return HTMLResponse(f"<h2>Готово: {acc} подключён (Pinterest: {name}). Окно можно закрыть.</h2>")
 
 
-mcp.custom_route("/mini", methods=["GET"])(miniapp.page)
+for path in ("/", "/mini", "/mini/"):
+    mcp.custom_route(path, methods=["GET"])(miniapp.page)
+mcp.custom_route("/mini/partners", methods=["POST"])(miniapp.partners)
+mcp.custom_route("/mini/overview", methods=["POST"])(miniapp.overview)
 mcp.custom_route("/mini/app.js", methods=["GET"])(miniapp.script)
 mcp.custom_route("/mini/data", methods=["POST"])(miniapp.data)
 mcp.custom_route("/mini/trends", methods=["POST"])(miniapp.feed)

@@ -19,6 +19,7 @@ def bot(tmp_path,monkeypatch):
     monkeypatch.setattr(tg,"load_config",lambda:{"timezone":"Europe/Moscow"})
     monkeypatch.setattr(tg,"dry_run",lambda:True)
     db.set_state("tg_owner",json.dumps({"id":"42","code":"test"}))
+    db.set_state("tg_me","AI_helppbot")
     calls = []
     def fake(method,**kw):
         if method=="answerCallbackQuery":
@@ -27,7 +28,7 @@ def bot(tmp_path,monkeypatch):
         assert str(kw["chat_id"])=="42" and len(kw["text"])<4096
         for row in kw["reply_markup"].get("inline_keyboard",[]):
             for b in row:
-                assert len(b["callback_data"].encode())<=64
+                assert "web_app" in b or len(b["callback_data"].encode())<=64
         calls.append(kw)
     monkeypatch.setattr(tg,"_call",fake)
     monkeypatch.setattr(crm.time,"sleep",lambda s:None)
@@ -77,7 +78,8 @@ def test_quick_and_daily(bot):
     crm.tick()
     crm.tick()
     assert len(calls)==1 and "Написать ещё раз" in calls[0]["text"] and "anna_user" in calls[0]["text"]
-    press(calls,"Открыть","Изменить статус","Сотрудничество")
+    say("/start card_1")
+    press(calls,"Изменить статус","Сотрудничество")
     assert "02.01 в 10:00" in calls[-1]["text"]
     clock[0]+=dt.timedelta(days=1)
     crm.tick()
@@ -85,7 +87,8 @@ def test_quick_and_daily(bot):
     clock[0]+=dt.timedelta(days=1)
     crm.tick()
     assert "проконтролировать" in calls[-1]["text"].lower()
-    press(calls,"Открыть","Готово")
+    say("/start card_1")
+    press(calls,"Готово")
     assert crm.select("42",1)["stage"]==2 and not crm.select("42",1)["due"]
 
 
@@ -171,7 +174,9 @@ def test_pages_and_report(bot):
     for i in range(13):
         create(bot,name=f"contact_{i}")
     say("/crm")
-    press(calls,"Написал","Далее")
+    assert "?start=list_0" in calls[-1]["text"]
+    say("/start list_0")
+    press(calls,"Далее")
     assert "Страница 2 из 3" in calls[-1]["text"]
     clock[0]+=dt.timedelta(days=2)
     say(crm.REPORT)
@@ -180,7 +185,7 @@ def test_pages_and_report(bot):
     press(calls,"Все задачи","Далее","Далее")
     assert "Страница 3 из 3" in calls[-1]["text"]
     say("/menu")
-    assert [crm.MENU,crm.REPORT] in calls[-1]["reply_markup"]["keyboard"]
+    assert tg.B_PARTNERS in [b["text"] for b in calls[-1]["reply_markup"]["inline_keyboard"][0]]
 
 
 def test_invalid_profiles(bot):
@@ -233,7 +238,8 @@ def test_overdue_and_today_same_report(bot):
     assert msg.index("Просрочено")<msg.index("past_user")<msg.index("Сегодня")<msg.index("todays_user")
     assert msg.count("<b>")==msg.count("</b>")
     assert msg.count("<i>")==msg.count("</i>")
-    press(calls,"Открыть · @todays_user")
+    assert "?start=card_2" in msg
+    say("/start card_2")
     assert not calls[-1].get("message_id")
 
 
@@ -284,3 +290,45 @@ def test_registration(bot,monkeypatch):
     db.set_state("tg_owner","")
     tg._register_commands()
     assert calls.call_count==2
+
+
+def test_text_lists_and_safe_card_links(bot):
+    calls,clock=bot
+    for name in ("test_anna","test_ira"):
+        create(bot,name=name)
+    for cmd in ("/start list_0", "/find test_", "/tasks"):
+        say(cmd)
+        body=calls[-1]["text"]
+        assert '<a href="https://t.me/test_anna">@test_anna</a> • <i>' in body
+        assert 'https://t.me/AI_helppbot?start=card_1">написал</a></i>' in body
+        assert "test_ira" in body
+        assert "test_" not in str(calls[-1]["reply_markup"])
+    say("/start card_1")
+    assert "instagram.com/test_anna" in calls[-1]["text"]
+    say("/start card_123456")
+    assert "недоступна" in calls[-1]["text"]
+    before=len(calls)
+    say("/start card_1",uid=99)
+    assert len(calls)==before
+    say("/start delete_1")
+    assert crm.select("42",1)["stage"]==0
+    db.set_state("tg_me","")
+    say("/list_0")
+    assert "/card_1" in calls[-1]["text"]
+    say("/card_1")
+    assert "test_anna" in calls[-1]["text"]
+
+
+def test_summary_many_long_handles(bot):
+    calls,clock=bot
+    for i in range(10):
+        if i==5:
+            clock[0]+=dt.timedelta(days=1)
+        say("/new @"+"a"*31+str(i)+" instagram.com/example"+str(i))
+    clock[0]+=dt.timedelta(days=1)
+    say("/summary")
+    assert "Просрочено · 5" in calls[-1]["text"]
+    assert "Сегодня · 5" in calls[-1]["text"]
+    assert calls[-1]["text"].count("start=card_")==8
+    assert len(calls[-1]["reply_markup"]["inline_keyboard"])==1
+

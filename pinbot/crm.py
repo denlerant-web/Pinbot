@@ -1,4 +1,4 @@
-"""Owner-only Telegram CRM. No customer chats, profile lookups or outbound outreach."""
+"""Private Telegram CRM. No customer chats, profile lookups or outbound outreach."""
 import datetime as dt
 import re
 import secrets
@@ -122,11 +122,11 @@ def stages(prefix):
 
 
 def back():
-    return [button("‹ CRM","home"),button("📋 Сводка","summary")]
+    return [button("‹ Партнёры","home"),button("📋 Сводка","summary")]
 
 
 def send(chat, text, rows, mid=None):
-    if str(chat) != tg.owner():
+    if not tg.workspace(chat):
         return False
     args = dict(chat_id=chat,text=text,parse_mode="HTML",disable_web_page_preview=True,
                 reply_markup={"inline_keyboard":rows})
@@ -155,11 +155,11 @@ def wait(chat, mode, **values):
 
 def select(chat, cid):
     with database() as c:
-        return c.execute("SELECT * FROM crm_contacts WHERE owner=? AND id=?", (chat,cid)).fetchone()
+        return c.execute("SELECT * FROM crm_contacts WHERE owner=? AND id=?", (tg.workspace(chat),cid)).fetchone()
 
 
 def counts(c, chat):
-    tally = dict(c.execute("SELECT stage,count(*) FROM crm_contacts WHERE owner=? GROUP BY stage",(chat,)))
+    tally = dict(c.execute("SELECT stage,count(*) FROM crm_contacts WHERE owner=? GROUP BY stage",(tg.workspace(chat),)))
     return [tally.get(i,0) for i in range(4)]
 
 
@@ -167,14 +167,58 @@ def home(chat, mid=None):
     clear(chat)
     with database() as c:
         nums = counts(c,chat)
-    rows = [[button("＋ Новый контакт","new"),button("🔎 Найти","search")],
-            [button("📋 Сводка","summary"),button("⏰ Задачи","list:tasks:0")],
-            [button("Все контакты · "+str(sum(nums)),"list:all:0")]]
-    rows += grid([button(f"{DOTS[i]} {STAGES[i]} · {n}", f"list:{i}:0") for i,n in enumerate(nums)])
-    return send(chat, "<b>👥 Контакты</b>\n\nПришли одним сообщением или заполни по шагам\n"
-                "<code>@username instagram.com/profile</code>\n\n"
-                "<i>Написал → напомню завтра. Сотрудничество → проверим послезавтра. "
-                "Сводка с задачами в 10:00 мск.</i>",rows,mid)
+    total = sum(nums)
+    rows = [[button("＋ Новый контакт","new"),button("Найти","search")],
+            [button("Сводка","summary"),button("Задачи","list:tasks:0")]]
+    if total:
+        rows.append([button("Все контакты","list:all:0")])
+    footer = [tg.main_button()]
+    if tg.dashboard_url().startswith("https://"):
+        footer.insert(0,tg.mini_button("Миниапп", "partners"))
+    rows.append(footer)
+    lines = [f"<b>Партнёры · {total}</b>", ""]
+    if total:
+        bot = bot_name()
+        for i, count in enumerate(nums):
+            title = STAGES[i]
+            if count:
+                title = shortcut(bot, f"list_{i}", title)
+            lines.append(f"{DOTS[i]}  {title}  •  <b>{count}</b>")
+        lines += ["","<i>Нажми на статус, чтобы открыть список.</i>"]
+    else:
+        lines += ["Добавь первого партнёра одним сообщением", "<code>@username instagram.com/profile</code>",
+                  "", "<i>После первого контакта сводка будет приходить в 10:00 мск.</i>"]
+    return send(chat, "\n".join(lines), rows, mid)
+
+
+def bot_name():
+    name = db.get_state("tg_me") or ""
+    return name if re.fullmatch(r"[a-zA-Z0-9_]{3,32}",name) else ""
+
+
+def shortcut(bot, target, label):
+    if not bot:
+        return f"{label} /{target}"
+    return f'<a href="https://t.me/{bot}?start={target}">{label}</a>'
+
+
+def handle_link(chat, text):
+    # Only read-only destinations. Each lookup still uses the sender's workspace.
+    match = re.fullmatch(r"(?:/start |/)(?:card_([1-9][0-9]{0,15})|list_([0-3]))",text)
+    if not match or not tg.workspace(chat):
+        return False
+    clear(chat)
+    tg._pending.pop(chat,None)
+    tg._waiting.pop(chat,None)
+    if match[1]:
+        hit = select(chat,int(match[1]))
+        if hit:
+            card(chat,hit)
+        else:
+            send(chat,"<b>Карточка недоступна</b>\nОбнови список партнёров.",[back()])
+    else:
+        listing(chat,match[2],0)
+    return True
 
 
 def links(r):
@@ -187,7 +231,9 @@ def card(chat,r,mid=None,notice=""):
         return home(chat,mid)
     k = key(r)
     i = r["stage"]
-    text = (notice+"\n\n" if notice else "")+f"<b>{DOTS[i]} {STAGES[i]}</b>\n{links(r)}"
+    text = (notice+"\n\n" if notice else "") + (
+        f'<b><a href="https://t.me/{r["tg"]}">@{r["tg"]}</a></b> • <i>{STAGES[i].lower()}</i>\n'
+        f'<a href="https://www.instagram.com/{r["ig"]}/">instagram.com/{r["ig"]}</a>')
     rows = [[button("Изменить статус","status:"+k),button("⏰ Напомнить","task:"+k)]]
     if r["due"]:
         text += f'\n\n<b>{ACTIONS[r["task"]]}</b>\n<i>{pretty(r["due"])} мск</i>'
@@ -196,12 +242,22 @@ def card(chat,r,mid=None,notice=""):
     return send(chat,text,rows,mid)
 
 
-def line(r):
-    return f'{DOTS[r["stage"]]} @{r["tg"]} · {STAGES[r["stage"]]}'
+def line(r, bot):
+    name = f'<a href="https://t.me/{r["tg"]}">@{r["tg"]}</a>'
+    stage = shortcut(bot, f'card_{r["id"]}', STAGES[r["stage"]].lower())
+    return f"{name} • <i>{stage}</i>"
+
+
+def hint(bot):
+    return "<i>Ник открывает чат, статус — карточку.</i>" if bot else "<i>Команда рядом со статусом открывает карточку.</i>"
+
+
+def task_line(r, bot, when):
+    return f'{line(r,bot)}\n<b>{ACTIONS[r["task"]]}</b> • <i>{when}</i>'
 
 
 def listing(chat, mode, page, mid=None):
-    params = [chat]
+    params = [tg.workspace(chat)]
     cond, order, label = "", "id DESC", "Все контакты"
     if mode == "tasks":
         cond, order, label = " AND due IS NOT NULL", "due,id", "Задачи"
@@ -218,31 +274,43 @@ def listing(chat, mode, page, mid=None):
         contacts = c.execute("SELECT *"+expr+" ORDER BY "+order+" LIMIT ? OFFSET ?", (*params,PAGE,page*PAGE)).fetchall()
     text = [f"<b>{label} · {total}</b>"]
     rows = []
-    for r in contacts:
-        if mode=="tasks":
-            text.append(f'<b>@{r["tg"]}</b> · {ACTIONS[r["task"]].lower()}\n<i>{pretty(r["due"])} мск</i>')
-        rows.append([button(line(r),f'open:{r["id"]}')])
+    bot = bot_name()
     if not contacts:
-        text.append("<i>Здесь пока пусто.</i>")
+        text.append("<i>Нет запланированных задач.</i>" if mode=="tasks" else "<i>Здесь пока нет контактов.</i>")
+    elif mode=="tasks":
+        today = now().date()
+        previous = None
+        for r in contacts:
+            date = dt.datetime.fromtimestamp(r["due"],ZONE)
+            caption = "Просрочено" if date.date()<today else "Сегодня" if date.date()==today else "Дальше"
+            if caption!=previous:
+                text.append(f"<b>{caption}</b>")
+                previous = caption
+            when = date.strftime("%H:%M" if caption=="Сегодня" else "%d.%m в %H:%M")
+            text.append(task_line(r,bot,when))
+        text.append(hint(bot))
+    else:
+        text.extend(["\n".join(line(r,bot) for r in contacts),hint(bot)])
     if pages>1:
         text.append(f"<i>Страница {page+1} из {pages}</i>")
         rows.append([button(caption,f"list:{mode}:{n}") for caption,n in [("‹ Назад",page-1),("Далее ›",page+1)] if 0<=n<pages])
-    rows.extend([[button("＋ Новый контакт","new")],back()])
+    rows.append([button("‹ Партнёры","home"),button("＋ Новый","new")])
     return send(chat,"\n\n".join(text),rows,mid)
 
 
-def summary(chat, current=None, automatic=False):
+def summary(chat, current=None, automatic=False, mid=None):
     current = current or now()
     day = current.date()
     start, end = stamp(day,0), stamp(day+dt.timedelta(days=1),0)
     with database() as c:
         nums = counts(c,chat)
         new = c.execute("SELECT count(*) FROM crm_contacts WHERE owner=? AND created>=? AND created<?",
-                        (chat,start,end)).fetchone()[0]
+                        (tg.workspace(chat),start,end)).fetchone()[0]
         jobs = c.execute("""SELECT * FROM crm_contacts WHERE owner=? AND due<?
-                            ORDER BY due,id""",(chat,end)).fetchall()
+                            ORDER BY due,id""",(tg.workspace(chat),end)).fetchall()
     lines = [f"<b>📋 Сводка  ·  {day:%d.%m.%Y}</b>", f"<i>На {current:%H:%M} мск</i>",""]
     rows = []
+    bot = bot_name()
     for caption, subset in [("🔴 Просрочено",[r for r in jobs if r["due"]<start]),
                              ("🗓 Сегодня",[r for r in jobs if r["due"]>=start])]:
         if not subset:
@@ -250,19 +318,19 @@ def summary(chat, current=None, automatic=False):
         lines.append(f"<b>{caption} · {len(subset)}</b>")
         for r in subset[:4]:
             when = pretty(r["due"]) if r["due"] < start else dt.datetime.fromtimestamp(r["due"],ZONE).strftime("%H:%M")
-            lines.append(f'\n<b>{ACTIONS[r["task"]]}</b>  ·  <i>{when}</i>'
-                         f'\n<a href="https://t.me/{r["tg"]}">@{r["tg"]}</a>  ·  {STAGES[r["stage"]]}')
-            rows.append([button("Открыть · @"+r["tg"],f'open:{r["id"]}')])
+            lines.append("\n"+task_line(r,bot,when))
         if len(subset)>4:
             lines.append(f"<i>Ещё {len(subset)-4} в разделе «Задачи»</i>")
         lines.append("")
     if not jobs:
         lines += ["<b>На сегодня всё сделано</b>",""]
-    lines += [f"<b>Контакты · {sum(nums)}</b>  <i>+{new} сегодня</i>"]
+    added = f"  <i>+{new} сегодня</i>" if new else ""
+    lines.append(f"<b>Контакты · {sum(nums)}</b>"+added)
     lines += [f"{DOTS[i]} {stage}  <b>{nums[i]}</b>" for i,stage in enumerate(STAGES)]
-    lines += ["", "<i>При ответе измени статус. Нажми «Готово», чтобы снять задачу.</i>"]
-    rows.extend([[button("⏰ Все задачи","list:tasks:0"),button("＋ Новый","new")],back()])
-    if not send(chat,"\n".join(lines),rows):
+    if jobs:
+        lines += ["", hint(bot)]
+    rows.append([button("Все задачи","list:tasks:0"),button("‹ Партнёры","home")])
+    if not send(chat,"\n".join(lines),rows,mid):
         return
     if automatic:
         with database() as c:
@@ -308,13 +376,15 @@ def _deliver():
 def conflicts(chat, name, ig, exclude=0):
     with database() as c:
         return c.execute("SELECT * FROM crm_contacts WHERE owner=? AND id!=? AND (tg=? OR ig=?)",
-                         (chat,exclude,name,ig)).fetchall()
+                         (tg.workspace(chat),exclude,name,ig)).fetchall()
 
 
 def duplicates(chat, matches):
     clear(chat)
-    return send(chat,"<b>Контакт уже есть</b>\nСовпадает Telegram или Instagram. Данные не изменены.",
-                [[button(line(r),"open:"+str(r["id"]))] for r in matches]+[back()])
+    bot = bot_name()
+    text = ["<b>Контакт уже есть</b>", "Совпадает Telegram или Instagram. Данные не изменены.", ""]
+    text.extend(line(r,bot) for r in matches)
+    return send(chat,"\n".join(text+["",hint(bot)]),[back()])
 
 
 def draft(chat,name,ig):
@@ -327,17 +397,22 @@ def draft(chat,name,ig):
                 stages("save:"+nonce)+[[button("Отмена","home")]])
 
 
-def save(chat,form,stage,mid):
+def insert(c, chat, name, ig, stage):
     due,task = defaults(stage)
+    cur = now()
+    cid = c.execute("""INSERT INTO crm_contacts(owner,tg,ig,stage,created,due,task)
+                     VALUES(?,?,?,?,?,?,?)""",(chat,name,ig,stage,
+                                             int(cur.timestamp()),due,task)).lastrowid
+    # No catch-up digest when joining after 10 am.
+    sent = cur.date() if cur.hour>=10 else cur.date()-dt.timedelta(days=1)
+    c.execute("INSERT OR IGNORE INTO crm_daily(owner,sent) VALUES(?,?)",(chat,sent.isoformat()))
+    return cid
+
+
+def save(chat,form,stage,mid):
     try:
         with database() as c:
-            cid = c.execute("""INSERT INTO crm_contacts(owner,tg,ig,stage,created,due,task)
-                             VALUES(?,?,?,?,?,?,?)""",(chat,form["name"],form["ig"],stage,
-                                                     int(now().timestamp()),due,task)).lastrowid
-            # Start on first contact. Do not send a catch-up digest when joining after 10 am.
-            cur = now()
-            sent = cur.date() if cur.hour>=10 else cur.date()-dt.timedelta(days=1)
-            c.execute("INSERT OR IGNORE INTO crm_daily(owner,sent) VALUES(?,?)",(chat,sent.isoformat()))
+            cid = insert(c,tg.workspace(chat),form["name"],form["ig"],stage)
     except sqlite3.IntegrityError:
         return duplicates(chat,conflicts(chat,form["name"],form["ig"]))
     clear(chat)
@@ -353,7 +428,7 @@ def update(chat, r, mid=None, **changes):
     try:
         with database() as c:
             ok = c.execute(f"UPDATE crm_contacts SET {fields},rev=rev+1 WHERE owner=? AND id=? AND rev=?",
-                           (*changes.values(),chat,r["id"],r["rev"])).rowcount
+                           (*changes.values(),tg.workspace(chat),r["id"],r["rev"])).rowcount
     except sqlite3.IntegrityError:
         return duplicates(chat,conflicts(chat,changes.get("tg",r["tg"]),changes.get("ig",r["ig"]),r["id"]))
     clear(chat)
@@ -403,13 +478,17 @@ def answer(chat,text):
         with database() as c:
             found = c.execute("""SELECT * FROM crm_contacts WHERE owner=? AND
                                (instr(lower(tg),?) OR instr(lower(ig),?)) ORDER BY id DESC LIMIT 11""",
-                              (chat,query,query)).fetchall()
+                              (tg.workspace(chat),query,query)).fetchall()
         if len(found)==1:
             clear(chat)
             return card(chat,found[0])
         title = "Совпадений нет" if not found else "Найдено · "+("10+" if len(found)>10 else str(len(found)))
-        return send(chat,f"<b>{title}</b>\n<i>Можно уточнить ник</i>",
-                    [[button(line(r),"open:"+str(r["id"]))] for r in found[:10]]+[back()])
+        bot = bot_name()
+        lines = [f"<b>{title}</b>",""]
+        if found:
+            lines += [line(r,bot) for r in found[:10]] + ["",hint(bot)]
+        lines.append("<i>Можно уточнить ник.</i>")
+        return send(chat,"\n".join(lines),[back()])
     r = select(chat,form["id"])
     if not r or r["rev"]!=form["rev"]:
         clear(chat)
@@ -435,11 +514,11 @@ def click(chat,data,mid):
                 or form["nonce"]!=parts[1] or parts[2] not in ("0","1","2","3")):
             return send(chat,"Эта форма уже закрыта. Открой /crm.",[back()])
         return save(chat,form,int(parts[2]),mid)
-    if action=="summary":
-        return summary(chat)
     clear(chat)
     tg._pending.pop(chat,None)
     tg._waiting.pop(chat,None)
+    if action=="summary":
+        return summary(chat,mid=mid)
     if action=="home":
         return home(chat,mid)
     if action=="new":
@@ -506,7 +585,7 @@ def click(chat,data,mid):
                     [[button("Да, удалить","delete:"+k)],cancel],mid)
     if action=="delete":
         with database() as c:
-            c.execute("DELETE FROM crm_contacts WHERE id=? AND owner=? AND rev=?",(cid,chat,r["rev"]))
+            c.execute("DELETE FROM crm_contacts WHERE id=? AND owner=? AND rev=?",(cid,tg.workspace(chat),r["rev"]))
         return home(chat,mid)
     return card(chat,r,mid)
 
@@ -547,7 +626,7 @@ def command(chat, cmd, arg):
         return ask(chat,"shortcut",f"<b>{title}</b>\nПришли @ник Telegram или ссылку t.me.",cmd=cmd)
     name = parse_handle(arg,"tg",True)
     with database() as c:
-        r = c.execute("SELECT * FROM crm_contacts WHERE owner=? AND tg=?", (chat,name)).fetchone()
+        r = c.execute("SELECT * FROM crm_contacts WHERE owner=? AND tg=?", (tg.workspace(chat),name)).fetchone()
     if not r:
         return ask(chat,"shortcut","<b>Контакт не найден</b>\nПроверь ник Telegram или добавь через /new.",cmd=cmd)
     clear(chat)

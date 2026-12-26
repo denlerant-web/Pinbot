@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -11,14 +12,14 @@ from zoneinfo import ZoneInfo
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse
 
-from . import db, stats, telegram_bot
+from . import db, stats, telegram_bot, crm
 from .settings import load_config
 
 HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff"}
 
 
-def authorized(raw: str) -> bool:
+def _workspace(raw: str):
     # https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
     token = telegram_bot.token()
     if not raw or len(raw) > 8192 or not token:
@@ -36,9 +37,13 @@ def authorized(raw: str) -> bool:
         if not -30 <= time.time() - int(values["auth_date"]) <= 900:
             return False
         uid = json.loads(values["user"])["id"]
-        return type(uid) is int and uid > 0 and str(uid) == telegram_bot.owner()
+        return type(uid) is int and uid > 0 and telegram_bot.workspace(uid)
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def authorized(raw: str) -> bool:
+    return bool(_workspace(raw))
 
 
 def snapshot():
@@ -96,3 +101,122 @@ async def feed(request):
         return Response(await run_in_threadpool(trends.compressed_payload),media_type="application/json",
                         headers={**headers,"Content-Encoding":"gzip"})
     return JSONResponse(await run_in_threadpool(trends.payload),headers=headers)
+
+
+class StaleCard(Exception):
+    pass
+
+
+def _change_partner(c, chat, payload):
+    if not isinstance(payload, dict):
+        raise ValueError
+    action = payload.get("action")
+    if action not in ("new", "edit", "done", "later", "schedule", "delete"):
+        raise ValueError
+    if action in ("new", "edit"):
+        stage = payload["stage"]
+        if type(stage) is not int or stage not in range(len(crm.STAGES)):
+            raise ValueError
+        if not all(isinstance(payload[k], str) for k in ("tg", "ig")):
+            raise ValueError
+        name = crm.parse_handle(payload["tg"].strip(), "tg", True)
+        ig = crm.parse_handle(payload["ig"].strip(), "ig", True)
+        if not name or not ig:
+            raise ValueError
+        if action == "new":
+            return crm.insert(c, chat, name, ig, stage)
+    for k in ("id", "rev"):
+        if type(payload[k]) is not int or not 0 < payload[k] < 2**53:
+            raise ValueError
+    ident = (chat, payload["id"], payload["rev"])
+    where = " WHERE owner=? AND id=? AND rev=?"
+    row = c.execute("SELECT * FROM crm_contacts" + where, ident).fetchone()
+    if not row:
+        raise StaleCard
+    if action == "delete":
+        c.execute("DELETE FROM crm_contacts" + where, ident)
+        return None
+    if action == "edit":
+        if stage == row["stage"]:
+            c.execute("UPDATE crm_contacts SET tg=?,ig=?,rev=rev+1" + where, (name, ig, *ident))
+            return row["id"]
+        due, task = crm.defaults(stage)
+    else:
+        name, ig, stage = row["tg"], row["ig"], row["stage"]
+        if action == "schedule":
+            task = payload["task"]
+            if type(task) is not int or task not in range(len(crm.ACTIONS)):
+                raise ValueError
+            when = dt.datetime.strptime(payload["when"], "%Y-%m-%dT%H:%M").replace(tzinfo=crm.ZONE)
+            if when <= crm.now():
+                raise ValueError
+            due = int(when.timestamp())
+        elif action == "later" and row["due"]:
+            due, task = crm.stamp(crm.now().date() + dt.timedelta(days=1)), row["task"]
+        elif action == "done" and row["due"]:
+            due, task = None, None
+        else:
+            raise ValueError
+    c.execute("""UPDATE crm_contacts SET tg=?,ig=?,stage=?,due=?,task=?,
+                 notified=0,lease=0,rev=rev+1""" + where, (name, ig, stage, due, task, *ident))
+    return row["id"]
+
+
+def _partners(chat, body):
+    with crm.database() as c:
+        changed = None
+        if body:
+            c.execute("BEGIN IMMEDIATE")
+            changed = _change_partner(c, chat, json.loads(body))
+        rows = c.execute("""SELECT id,rev,tg,ig,stage,due,task FROM crm_contacts
+                             WHERE owner=? ORDER BY id DESC""", (chat,))
+        today = crm.now().date()
+        return {"items": [dict(row) for row in rows], "changed": changed,
+                "today": crm.stamp(today, 0), "tomorrow": crm.stamp(today + dt.timedelta(days=1), 0),
+                "stages": crm.STAGES, "actions": crm.ACTIONS}
+
+
+async def partners(request):
+    raw = request.headers.get("X-Telegram-Init-Data", "")
+    chat = await run_in_threadpool(_workspace, raw)
+    if not chat:
+        return JSONResponse({"error": "forbidden"}, status_code=403, headers=HEADERS)
+    try:
+        body = bytearray()
+        async for part in request.stream():
+            if len(body) + len(part) > 2048:
+                raise ValueError
+            body.extend(part)
+        return JSONResponse(await run_in_threadpool(_partners, chat, body), headers=HEADERS)
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return JSONResponse({"error": "invalid"}, status_code=400, headers=HEADERS)
+    except StaleCard:
+        return JSONResponse({"error": "stale"}, status_code=409, headers=HEADERS)
+    except sqlite3.IntegrityError:
+        return JSONResponse({"error": "duplicate"}, status_code=409, headers=HEADERS)
+
+
+def _overview(chat):
+    from . import trends
+    current = crm.now()
+    day = crm.stamp(current.date(), 0)
+    end = crm.stamp(current.date() + dt.timedelta(days=1), 0)
+    with crm.database() as c:
+        trends.setup(c)
+        contacts, overdue, today = c.execute(
+            """SELECT COUNT(*),COUNT(CASE WHEN due<? THEN 1 END),
+               COUNT(CASE WHEN due>=? AND due<? THEN 1 END)
+               FROM crm_contacts WHERE owner=?""", (day, day, end, chat)).fetchone()
+        pins = c.execute("SELECT COUNT(*) FROM posts WHERE status='posted' AND created_at>=?",
+                         (day,)).fetchone()[0]
+        clips, saved = c.execute("""SELECT COUNT(DISTINCT cluster),
+            COUNT(DISTINCT CASE WHEN saved=1 THEN cluster END) FROM clips""").fetchone()
+    return dict(contacts=contacts, overdue=overdue, today=today, pins=pins,
+                clips=clips, saved=saved, mode=telegram_bot._mode(), day=day)
+
+
+async def overview(request):
+    chat = await run_in_threadpool(_workspace, request.headers.get("X-Telegram-Init-Data", ""))
+    if not chat:
+        return JSONResponse({"error": "forbidden"}, status_code=403, headers=HEADERS)
+    return JSONResponse(await run_in_threadpool(_overview, chat), headers=HEADERS)

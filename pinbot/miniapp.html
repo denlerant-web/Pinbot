@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><title>Пин · Аналитика</title>
+<meta name="color-scheme" content="light dark"><title>Джарвис</title>
 <style>
 :root{--bg:#f4f3ef;--surface:#fff;--text:#20232b;--muted:#606773;--line:#e6e5e2;--red:#c32a4a;--brand:#a62342;--soft:#ffe3e9;--ink:#fff}
 @media(prefers-color-scheme:dark){:root{--bg:#14161a;--surface:#21242a;--text:#f6f7fa;--muted:#b3b8c2;--line:#353940;--red:#ff8da5;--brand:#a62342;--soft:#4d2b37;--ink:#20232b}}
@@ -57,12 +57,87 @@ a{color:var(--red);text-decoration:none}
 #toast{position:fixed;bottom:95px;left:50%;transform:translateX(-50%);width:max-content;max-width:86%;background:var(--text);color:var(--ink);border-radius:15px;padding:10px 15px;z-index:10}
 @media(min-width:570px){#clips{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:350px){main{padding-left:10px;padding-right:10px}.views{font-size:12px}.duration{font-size:11px}.info{padding:8px}.rating{left:6px}.cover{aspect-ratio:3/4}nav button{font-size:10px}}
+
+:root{--accent:#205d54;--tint:#d7eee6;--jade:#1a705c;--high:#263934;--bg:#f1f4f3;--line:#e4e9e7;--muted:#61706e;--text:#172923;--indigo:#6255ba;--iris:#eeeaff;--blue:#2864ac;--cool:#e5f1ff;--amber:#99510d;--warm:#fff0d8}
+@media(prefers-color-scheme:dark){:root{--accent:#a9dfca;--tint:#233f36;--jade:#96dfbf;--bg:#0e1515;--surface:#182220;--line:#2c3936;--text:#f2f7f5;--muted:#a3b6b0;--indigo:#c2b9ff;--iris:#342f4b;--blue:#a1ceff;--cool:#1e354c;--amber:#ffc788;--warm:#402f1d}}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+header{margin-bottom:18px}header h1{font-size:29px;line-height:1.2;margin-bottom:4px}header button{border-radius:50%;display:grid;place-items:center}
+button:disabled{opacity:.55}button{touch-action:manipulation}
+nav{grid-template-columns:repeat(4,1fr);gap:3px;padding-inline:8px}
+nav button[aria-current=true],.active{color:var(--accent);background:var(--tint)}
+nav button{font-size:12px;padding:7px 0;border-radius:14px}
+#overview,#partners{display:grid;gap:12px}
+.focus{border-radius:23px;background:radial-gradient(ellipse at 98% 0%,#398677 0%,transparent 65%),#123e3a;color:white;overflow:hidden;padding:18px;position:relative}
+.focus svg{width:26px;height:26px;color:#b1ead4}
+.focus small{color:#d1ede3;font-size:14px}
+.focus .row{justify-content:start;gap:10px;font-size:16px}
+.focus .num{font-size:42px;font-weight:650;letter-spacing:-1.5px;line-height:1.1;margin:14px 0 2px}
+.focus .duo{display:grid;grid-template-columns:1fr 1fr;margin:3px 0 18px}
+.duo>div+div{padding-left:17px;border-left:1px solid #ffffff36}
+.focus button{background:#d2f3df;color:#163d34;font-weight:600;width:100%;margin-top:0}
+.launch,.person,.nameLine{display:flex;align-items:center;text-align:left;gap:12px;width:100%;min-width:0}
+.launch{padding:16px;border-radius:19px}
+.glyph,.initial{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:15px;color:var(--accent);background:var(--tint);font-weight:bold;font-size:18px}
+.analytics{background:var(--soft);color:var(--red)}.trends{background:var(--iris);color:var(--indigo)}
+.launch>div,.person>div,.nameLine>b{flex:1;min-width:0}
+.launch>svg,.person>svg{color:var(--muted);width:16px;flex-shrink:0}
+.launch b{font-size:17px}.launch small,.person small{display:block;margin-top:3px}
+#overview h2{margin:8px 2px 0}.primary{background:#216753;color:white;font-weight:600}
+.seg{display:flex;gap:3px;background:var(--surface);padding:4px;border-radius:16px}
+.seg button{flex:1;padding:0 6px;font-size:14px;font-weight:600;min-height:40px}
+.seg button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#trendTabs button:last-child{flex:0 0 42px}
+#trendTabs button{font-size:13px;padding:0 3px}
+#newContact{display:flex;align-items:center;justify-content:center;gap:7px;padding:0 16px}
+#newContact svg{width:18px}#partnerActions{display:flex;gap:9px}
+#partnerActions input,#stageFilter{background:var(--surface);border-radius:13px;padding:10px 12px;min-width:0;width:100%}
+#partnerActions input{flex:1}
+#partners .row{font-weight:600;padding:0 3px}
+#stageFilter{flex:none;max-width:60%;font-weight:500;font-size:14px}
+#people{padding:0 14px}
+.person{padding:15px 0;border-radius:0;gap:10px;overflow:hidden}
+.person+.person{border-top:1px solid var(--line)}
+.person small{font-size:13px}
+.person b{font-size:16px}
+.initial{width:39px;height:39px;border-radius:50%;font-size:15px}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:4px 8px;border-radius:9px;margin-top:7px;max-width:100%}
+.tag:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.s0{color:var(--blue);background:var(--cool)}.s1{color:var(--amber);background:var(--warm)}.s2{color:var(--jade);background:var(--tint)}.s3{color:var(--muted);background:var(--bg)}
+.when{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:13px;margin-top:8px;flex-wrap:wrap}
+.when svg,#editor a svg{width:16px;height:16px;flex-shrink:0}.when{align-items:flex-start;flex-wrap:nowrap}.when svg{margin-top:1px}.late{color:var(--red)}
+#people .note{text-align:center;padding:18px 0}
+#editor{padding-top:12px;overflow-x:hidden}
+#editor form,#editor .links,#editor .entry{display:grid;gap:12px;min-width:0}
+#editor .row{margin-bottom:12px}
+#editor .close{flex:0 0 44px;border-radius:50%;background:var(--bg)}
+#editor label{display:grid;gap:5px;min-width:0;font-size:14px;color:var(--muted)}
+#editor select,#editor input{background:var(--bg);color:var(--text);width:100%;min-width:0;max-width:100%;min-height:46px;flex:none;border-radius:12px;padding-inline:12px;font:inherit;font-size:16px}
+#editor input[type=datetime-local]{appearance:none;display:block}
+#editor a{display:flex;gap:6px;align-items:center;min-height:44px;overflow-wrap:anywhere;color:var(--jade);font-weight:600}
+#editor .links{gap:1px}
+#editor .task{padding:14px;background:var(--bg);border-radius:16px;margin-bottom:10px}
+#editor .task .row{margin:12px 0 0}#editor .task small{display:block;margin-top:4px}
+#editor .danger{color:var(--red)}
+#editor .note{margin:3px 0}#editor [role=status]{color:var(--red);margin:7px 0}
+#editor .entry button{background:var(--tint);color:var(--accent);font-weight:600}
+@media(max-width:355px){.person{gap:7px}#people{padding:0 10px}.seg button{font-size:12px}nav button{font-size:11px}.launch{padding:12px}.focus small{font-size:13px}}
+
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
 <script defer src="/mini/app.js"></script>
 </head><body><main>
-<header><div><h1>Пин · Аналитика</h1><small id="state">Личный кабинет</small></div><button id="reload" aria-label="Обновить данные отчёта">↻</button></header>
-<p id="notice" role="status">Загружаем отчёт…</p>
+<header><div><h1>Джарвис</h1><small id="state">Личный кабинет</small></div><button id="reload" aria-label="Обновить">↻</button></header>
+<p id="notice" role="status">Загружаем…</p>
+<div id="overview" hidden></div>
+<div id="partners" hidden>
+<div class="seg" id="contactTabs" aria-label="Контакты и задачи"></div>
+<div id="partnerActions"><input id="lookup" type="search" autocapitalize="off" autocomplete="off" placeholder="Поиск по нику" aria-label="Поиск по нику"><button class="primary" id="newContact">Добавить</button></div>
+<div class="row"><span id="matches"></span><select id="stageFilter" aria-label="Фильтр"></select></div>
+<section id="people"></section><button id="morePeople" hidden>Показать ещё</button>
+<small>Напоминания по Москве · Сводка в 10:00</small>
+</div>
+<dialog id="editor" aria-label="Карточка партнёра"></dialog>
+<div id="trendTabs" class="seg" hidden></div>
 <div id="report" hidden>
 <div class="row filter"><select id="account" aria-label="Аккаунт"></select><div id="periods" aria-label="Дни публикации"><button data-days="1">1д</button><button data-days="7">7д</button><button data-days="30">30д</button></div></div>
 <p class="note" id="alert" hidden>Обновление прошло с ошибкой. Часть данных могла устареть.</p>

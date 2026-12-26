@@ -83,7 +83,7 @@ function render() {
   $('more').hidden=rows.length<=limit;
 }
 async function load() {
-  document.querySelector('h1').textContent='Пин · Аналитика';
+  showTabTitle('Pinterest','Загрузка…');
   $('notice').hidden=false;
   $('notice').textContent='Загружаем отчёт…';
   $('report').hidden=true;
@@ -103,7 +103,7 @@ async function load() {
     $('notice').hidden=true;
     $('report').hidden=false;
   } catch(e) {
-    $('notice').textContent=e.message==='auth'?'Откройте дашборд из личного чата с ботом командой /dashboard. Вход доступен владельцу в течение 15 минут.':'Отчёт временно недоступен. Нажмите ↻, чтобы повторить.';
+    $('notice').textContent=e.message==='auth'?authText:'Отчёт временно недоступен. Нажмите ↻, чтобы повторить.';
   } finally { $('reload').disabled=false; }
 }
 $('more').onclick=()=>{limit+=10;render();};
@@ -114,6 +114,13 @@ app?.ready();
 app?.expand();
 
 const paths = {
+  home:'M3 10 12 3 21 10V21H15V14H9V21H3Z',
+  external:'M6 18 18 6M7 6H18V17',
+  plus:'M12 4V20M4 12H20',
+  partners:'M15 20v-1a6 6 0 0 0-12 0v1M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4q6 3 0 7m0 3q5 1 5 6',
+  clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+  arrow:'M9 5l7 7-7 7',
+  refresh:'M20 5V11H14M20 11a8 8 0 1 0-1 6',
   analytics:'M4 20V10m8 10V4m8 16v-7',
   trends:'M3 17l7-7 4 4 7-9m-7 0h7v7',
   fresh:'M13 2 4 14h7l-1 8 10-13h-8z',
@@ -136,7 +143,7 @@ function btn(label,action,cls){
   b.onclick=action;
   return b;
 }
-const tabs={analytics:'Пины',trends:'Тренды',fresh:'Новые',saved:'Избранное',settings:'Настройки'};
+const tabs={home:'Главная',analytics:'Pinterest',partners:'Партнёры',trends:'Тренды',fresh:'Новые',saved:'Избранное',settings:'Настройки'};
 let tab,library,shown=16,busy=false,timer;
 const modal=$('detail');
 function toast(message){
@@ -313,19 +320,244 @@ function reset(){
   $('range').value=tab==='saved'?'0':'7';
   $('order').value=tab==='trends'?'ratio':'published';
 }
+const editor=$('editor');
+const trendIds=['trends','fresh','saved','settings'];
+let book,mode='all',pageSize=24,editing=false,loadedAt=0;
+const clockText=t=>new Date(t*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',
+  day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+const isDue=r=>r.due && r.due<book.tomorrow;
+function showTabTitle(title,subtitle){
+  document.querySelector('h1').textContent=title;
+  $('state').textContent=subtitle;
+}
+async function readPrivate(path,change){
+  if(!app?.initData)throw new Error('auth');
+  const response=await fetch('/mini/'+path,{method:'POST',headers:{'X-Telegram-Init-Data':app.initData},
+    cache:'no-store',body:change?JSON.stringify(change):undefined});
+  if(response.status===403)throw new Error('auth');
+  const result=await response.json();
+  if(!response.ok)throw new Error(result.error||'fetch');
+  return result;
+}
+const authText='Откройте приложение заново из профиля бота или через /app в личном чате. Сеанс действует 15 минут.';
+function overview(d){
+  const root=$('overview');
+  const date=new Date(d.day*1000).toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Moscow'});
+  showTabTitle('Джарвис',date[0].toUpperCase()+date.slice(1)+' · мск');
+  const focus=el('section',null,'focus');
+  const title=el('div',null,'row');
+  title.append(icon('clock'),el('b','Задачи по партнёрам'));
+  const duo=el('div',null,'duo');
+  for(const [n,label] of [[d.today,'На сегодня'],[d.overdue,'Просрочено']]){
+    const cell=el('div');
+    cell.append(el('div',fmt(n),'num'),el('small',label));duo.append(cell);
+  }
+  focus.append(title,duo,btn('Открыть задачи',()=>goPartners('tasks')));
+  root.replaceChildren(focus,el('h2','Разделы'));
+  for(const [key,line] of [['analytics','Пинов сегодня · '+fmt(d.pins)],['partners','Всего контактов · '+fmt(d.contacts)],
+      ['trends','Видео · '+fmt(d.clips)+'  /  В избранном · '+fmt(d.saved)]]){
+    const row=btn(null,()=>key==='partners'?goPartners('all'):switchTab(key),'launch');
+    const glyph=el('span',null,'glyph '+key),body=el('div');
+    glyph.append(icon(key));body.append(el('b',tabs[key]),el('small',line));
+    row.append(glyph,body,icon('arrow'));root.append(row);
+  }
+  root.append(el('small','Pinterest · '+d.mode));
+}
+function goPartners(next){
+  mode=next;
+  $('lookup').value='';$('stageFilter').replaceChildren();pageSize=24;
+  if(tab==='partners')drawPeople();else switchTab('partners');
+}
+function badge(r){
+  return el('span',book.stages[r.stage],'tag s'+r.stage);
+}
+function when(r){
+  const dt=clockText(r.due);
+  return r.due<book.today?'Просрочено · '+dt:isDue(r)?'Сегодня · '+dt.slice(-5):dt;
+}
+function drawPeople(){
+  const tasks=book.items.filter(r=>r.due).sort((a,b)=>a.due-b.due||a.id-b.id);
+  const items=mode==='all'?book.items:tasks;
+  showTabTitle('Партнёры','На сегодня · '+tasks.filter(r=>isDue(r)&&r.due>=book.today).length+
+    '    /    Просрочено · '+tasks.filter(r=>r.due<book.today).length);
+  $('contactTabs').replaceChildren(...[['all','Контакты',book.items],['tasks','Задачи',tasks]].map(([key,title,rows])=>{
+    const b=btn(title+' · '+rows.length,()=>goPartners(key));
+    b.setAttribute('aria-pressed',String(mode===key));return b;
+  }));
+  const filter=$('stageFilter');
+  const prev=filter.value;
+  const labels=mode==='all'?['Все статусы',...book.stages]:['Все сроки','Просрочено','Сегодня','Позже'];
+  filter.replaceChildren(...labels.map((s,i)=>new Option(s,String(i))));
+  if(prev)filter.value=prev;
+  const n=+filter.value;
+  const query=$('lookup').value.trim().toLowerCase().replace(/^.*(?:instagram\.com|t\.me)\//,'').split(/[?#]/)[0].replace(/^@|\/$/g,'');
+  const rows=items.filter(r=>{
+    if(query&&![r.tg,r.ig].some(v=>v.toLowerCase().includes(query)))return false;
+    if(!n)return true;
+    if(mode==='all')return r.stage===n-1;
+    return n===1?r.due<book.today:n===2?r.due>=book.today&&isDue(r):r.due>=book.tomorrow;
+  });
+  $('matches').textContent=(mode==='all'?'Контакты':'Задачи')+' · '+rows.length;
+  $('morePeople').hidden=rows.length<=pageSize;
+  $('people').replaceChildren(...rows.slice(0,pageSize).map(r=>{
+    const b=btn(null,()=>showCard(r),'person'),info=el('div');
+    info.append(el('b','@'+r.tg,'trim'),el('small','instagram.com/'+r.ig,'trim'),badge(r));
+    if(r.due){
+      const line=el('div',null,'when'+(r.due<book.today?' late':''));
+      line.append(icon('clock'),el('span',book.actions[r.task]+' · '+when(r)));
+      info.append(line);
+    }
+    b.append(el('span',r.tg.slice(0,2).toUpperCase(),'initial s'+r.stage),info,icon('arrow'));return b;
+  }));
+  if(!rows.length){
+    const empty=query||n?'Нет совпадений. Измените поиск или фильтр.':mode==='tasks'?'Задач пока нет. Откройте контакт и назначьте напоминание.':
+      'Здесь появятся партнёры из бота. Добавьте первый контакт по нику Telegram и ссылке на Instagram.';
+    $('people').append(el('p',empty,'note'));
+  }
+}
+function sheet(title,...content){
+  const head=el('div',null,'row'),err=el('p',null,'note');
+  err.setAttribute('role','status');
+  const close=btn('×',()=>editor.close(),'close');close.setAttribute('aria-label','Закрыть');
+  head.append(el('h2',title,'trim'),close);editor.replaceChildren(head,...content,err);
+  if(!editor.open)editor.showModal();
+  editor.scrollTop=0;
+  if(app?.BackButton)app.BackButton.show();
+}
+async function mutate(action,r,changes={}){
+  if(editing)return;
+  editing=true;
+  const controls=[...editor.querySelectorAll('button')];
+  controls.forEach(x=>x.disabled=true);
+  try{
+    book=await readPrivate('partners',{action,id:r?.id,rev:r?.rev,...changes});
+    loadedAt=Date.now();
+    const saved=book.items.find(p=>p.id===book.changed);
+    if(action==='new')goPartners('all');
+    else drawPeople();
+    if(saved&&['new','edit','schedule'].includes(action))showCard(saved,'Сохранено');
+    else{editor.close();toast(action==='delete'?'Контакт удалён':action==='later'?'Перенесено на завтра':'Задача выполнена');}
+  }catch(e){
+    const reason={duplicate:'Такой Telegram или Instagram уже есть в списке.',auth:authText,
+      invalid:action==='schedule'?'Выберите будущее время по Москве.':'Проверьте ник Telegram и ссылку на профиль Instagram.',
+      stale:'Данные изменились. Закройте карточку и нажмите ↻.'};
+    const err=editor.querySelector('[role=status]');
+    err.textContent=reason[e.message]||'Не удалось сохранить. Обновите список и проверьте карточку.';
+    err.scrollIntoView({block:'nearest'});
+  }finally{editing=false;controls.forEach(x=>x.disabled=false);}
+}
+function showCard(r,note){
+  const links=el('div',null,'links'),actions=el('div',null,'entry');
+  for(const [domain,handle] of [['t.me',r.tg],['instagram.com',r.ig]]){
+    const a=el('a',domain+'/'+handle);a.append(icon('external'));a.href='https://'+domain+'/'+encodeURIComponent(handle);
+    a.target='_blank';a.rel='noopener noreferrer';
+    if(domain==='t.me'&&app?.openTelegramLink)a.onclick=e=>{e.preventDefault();app.openTelegramLink(a.href);};
+    else if(app?.openLink)a.onclick=e=>{e.preventDefault();app.openLink(a.href);};
+    links.append(a);
+  }
+  const task=el('div');
+  if(r.due){
+    task.className='task';
+    const row=el('div',null,'row');
+    row.append(btn('✓ Готово',()=>mutate('done',r)),btn('На завтра',()=>mutate('later',r)));
+    task.append(el('b',book.actions[r.task]),el('small',when(r)+' мск'),row);
+  }
+  actions.append(btn('Изменить статус или данные',()=>contactForm(r)),
+      btn(r.due?'Изменить напоминание':'Назначить напоминание',()=>scheduleForm(r)));
+  const remove=btn('Удалить контакт',()=>{
+    const row=el('div',null,'row');
+    row.append(btn('Отмена',()=>showCard(r)),btn('Удалить',()=>mutate('delete',r),'danger'));
+    sheet('Удалить контакт?',el('p','@'+r.tg+' и напоминание исчезнут из бота и приложения.'),row);
+  },'danger wide');
+  sheet('@'+r.tg,badge(r),links,task,actions,remove);
+  if(note)editor.querySelector('[role=status]').textContent=note;
+}
+function label(title,input){
+  const field=el('label',title);field.append(input);return field;
+}
+function choice(values,selected=0){
+  const select=el('select');
+  values.forEach((v,i)=>select.append(new Option(v,String(i))));select.selectedIndex=selected;
+  return select;
+}
+function contactForm(r){
+  const form=el('form'),tg=el('input'),ig=el('input'),stage=choice(book.stages,r?.stage);
+  for(const input of [tg,ig]){
+    input.required=true;input.maxLength=350;input.autocapitalize='off';input.autocomplete='off';input.spellcheck=false;
+  }
+  tg.placeholder='@username';ig.placeholder='instagram.com/profile';
+  if(r){tg.value='@'+r.tg;ig.value='instagram.com/'+r.ig;}
+  const hint=el('small');
+  stage.onchange=()=>{
+    hint.textContent=r&&+stage.value===r.stage?'Текущее напоминание сохранится.':
+      ['Напомним написать завтра в 10:00 мск.','Без автоматического напоминания.','Напомним проверить послезавтра в 10:00 мск.','Без напоминания.'][+stage.value];
+    if(r&&+stage.value!==r.stage&&r.due)hint.textContent+=' Прежняя задача будет снята.';
+  };
+  stage.onchange();
+  form.append(label('Telegram',tg),label('Instagram',ig),label('Статус',stage),hint,el('button','Сохранить','primary'));
+  form.onsubmit=e=>{e.preventDefault();mutate(r?'edit':'new',r,{tg:tg.value.trim(),ig:ig.value.trim(),stage:+stage.value});};
+  sheet(r?'Изменить контакт':'Новый партнёр',form);
+}
+function scheduleForm(r){
+  const task=choice(book.actions,r.task??0),time=el('input'),form=el('form');
+  time.type='datetime-local';time.required=true;
+  const next=r.due>Date.now()/1000?r.due:book.tomorrow+36000;
+  time.value=new Date((next+10800)*1000).toISOString().slice(0,16);
+  form.append(label('Задача',task),label('Дата и время по Москве',time),el('button','Сохранить','primary'));
+  form.onsubmit=e=>{e.preventDefault();mutate('schedule',r,{task:+task.value,when:time.value});};
+  sheet('Напомнить · @'+r.tg,form);
+}
+$('newContact').prepend(icon('plus'));$('newContact').onclick=()=>contactForm();
+$('lookup').oninput=$('stageFilter').onchange=()=>{pageSize=24;drawPeople();};
+$('morePeople').onclick=()=>{pageSize+=24;drawPeople();};
+editor.oncancel=e=>{if(editing)e.preventDefault();};
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&tab==='partners'&&!editor.open&&!editing&&Date.now()-loadedAt>10000)switchTab('partners',true);
+});
+
+function syncBack(){
+  if(!app?.BackButton)return;
+  if(tab==='home'&&!modal.open&&!editor.open)app.BackButton.hide();
+  else app.BackButton.show();
+}
+editor.onclose=syncBack;
+app?.BackButton?.onClick(()=>{
+  if(editing)return;
+  if(editor.open)editor.close();
+  else if(modal.open)modal.close();
+  else if(trendIds.slice(1).includes(tab))switchTab('trends');
+  else switchTab('home');
+});
 async function switchTab(name,refresh=false){
   if($('reload').disabled && tab) return;
   const changed=tab!==name;
   tab=name;
-  for(const b of $('tabs').children)b.setAttribute('aria-current',String(b.dataset.tab===tab));
+  syncBack();
+  const isFeed=trendIds.includes(name);
+  for(const b of $('tabs').children)b.setAttribute('aria-current',String(b.dataset.tab===(isFeed?'trends':name)));
   $('tabs').hidden=!app?.initData;
-  $('prefs').hidden=$('feed').hidden=$('report').hidden=true;
+  $('trendTabs').hidden=!isFeed||!app?.initData;
+  for(const b of $('trendTabs').children)b.setAttribute('aria-pressed',String(b.dataset.tab===name));
+  for(const key of ['prefs','feed','report','partners','overview'])$(key).hidden=true;
   window.scrollTo(0,0);
   if(name==='analytics')return load();
   $('reload').disabled=true;
   $('notice').hidden=false;
-  $('notice').textContent='Загружаем видео…';
-  document.querySelector('h1').textContent=name==='trends'?'Видеотренды':name==='fresh'?'Новые видео':tabs[name];
+  $('notice').textContent='Загружаем…';
+  showTabTitle(isFeed?'Тренды':name==='home'?'Джарвис':'Партнёры','');
+  if(!isFeed){
+    try{
+      if(name==='home'){
+        overview(await readPrivate('overview'));$('overview').hidden=false;
+      }else{
+        book=await readPrivate('partners');loadedAt=Date.now();drawPeople();$('partners').hidden=false;
+      }
+      $('notice').hidden=true;
+    }catch(e){
+      $('notice').textContent=e.message==='auth'?authText:'Не удалось загрузить. Нажмите ↻ для повтора.';
+    }finally{$('reload').disabled=false;}
+    return;
+  }
   try{
     if(!library||refresh||Date.now()-library.loaded>600000){ library=await request(); library.loaded=Date.now(); }
     $('state').textContent='Telegram · Каналов '+library.channels.length;
@@ -338,12 +570,18 @@ async function switchTab(name,refresh=false){
     else{redraw();$('feed').hidden=false;}
     $('notice').hidden=true;
   }catch(e){
-    $('notice').textContent=e.message==='auth'?'Откройте /trends снова в личном чате с ботом. Вход действует 15 минут.':'Ошибка загрузки. Нажмите ↻ для повтора.';
+    $('notice').textContent=e.message==='auth'?authText:'Ошибка загрузки. Нажмите ↻ для повтора.';
   }finally{$('reload').disabled=false;}
 }
-for(const [id,title] of Object.entries(tabs)){
-  const b=btn(null,()=>switchTab(id));b.dataset.tab=id;b.append(icon(id),title);$('tabs').append(b);
+for(const id of ['home','analytics','partners','trends']){
+  const b=btn(null,()=>switchTab(id));b.dataset.tab=id;b.append(icon(id),tabs[id]);$('tabs').append(b);
 }
+for(const id of trendIds){
+  const b=btn(id==='settings'?null:id==='trends'?'Топ':tabs[id],()=>switchTab(id));
+  if(id==='settings'){b.append(icon('settings'));b.setAttribute('aria-label','Настройки трендов');}
+  b.dataset.tab=id;$('trendTabs').append(b);
+}
+$('reload').replaceChildren(icon('refresh'));
 $('reload').onclick=()=>switchTab(tab,true);
 $('tune').append(icon('settings'));
 $('tune').onclick=()=>{
@@ -355,4 +593,5 @@ for(const id of ['order','range','channel','length','unused'])$(id).onchange=red
 $('search').oninput=redraw;
 $('reset').onclick=()=>{reset();redraw();};
 $('next').onclick=()=>{shown+=16;draw();};
-switchTab(new URLSearchParams(location.search).get('tab')==='trends'?'trends':'analytics');
+const start=new URLSearchParams(location.search).get('tab')||app?.initDataUnsafe?.start_param;
+switchTab(start==='crm'?'partners':Object.keys(tabs).includes(start)?start:'home');
