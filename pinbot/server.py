@@ -299,6 +299,7 @@ for path in ("/", "/mini", "/mini/"):
 mcp.custom_route("/mini/partners", methods=["POST"])(miniapp.partners)
 mcp.custom_route("/mini/overview", methods=["POST"])(miniapp.overview)
 mcp.custom_route("/mini/app.js", methods=["GET"])(miniapp.script)
+mcp.custom_route("/mini/jarvis.webp", methods=["GET"])(miniapp.mascot)
 mcp.custom_route("/mini/data", methods=["POST"])(miniapp.data)
 mcp.custom_route("/mini/trends", methods=["POST"])(miniapp.feed)
 

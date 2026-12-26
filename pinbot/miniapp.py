@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl
 from zoneinfo import ZoneInfo
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import db, stats, telegram_bot, crm
 from .settings import load_config
@@ -64,13 +64,17 @@ async def page(request):
                         headers={**HEADERS, "Content-Security-Policy":
                                  "default-src 'none'; script-src 'self' https://telegram.org; "
                                  "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
-                                 "img-src https://*.telesco.pe https://*.telegram-cdn.org; "
+                                 "img-src 'self' https://*.telesco.pe https://*.telegram-cdn.org; "
                                  "media-src https://*.telesco.pe https://*.telegram-cdn.org"})
 
 
 async def script(request):
-    from starlette.responses import FileResponse
     return FileResponse(Path(__file__).with_name("miniapp.js"), media_type="application/javascript", headers=HEADERS)
+
+
+async def mascot(request):
+    return FileResponse(Path(__file__).with_name("jarvis.webp"), media_type="image/webp",
+                        headers={**HEADERS, "Cache-Control": "public, max-age=86400"})
 
 
 async def data(request):
@@ -203,15 +207,20 @@ def _overview(chat):
     end = crm.stamp(current.date() + dt.timedelta(days=1), 0)
     with crm.database() as c:
         trends.setup(c)
-        contacts, overdue, today = c.execute(
-            """SELECT COUNT(*),COUNT(CASE WHEN due<? THEN 1 END),
+        c.execute("BEGIN")
+        contacts, scheduled, overdue, today = c.execute(
+            """SELECT COUNT(*),COUNT(due),COUNT(CASE WHEN due<? THEN 1 END),
                COUNT(CASE WHEN due>=? AND due<? THEN 1 END)
                FROM crm_contacts WHERE owner=?""", (day, day, end, chat)).fetchone()
+        agenda = [dict(row) for row in c.execute(
+            """SELECT id,rev,tg,ig,stage,due,task FROM crm_contacts
+               WHERE owner=? AND due IS NOT NULL ORDER BY due,id LIMIT 4""", (chat,))]
         pins = c.execute("SELECT COUNT(*) FROM posts WHERE status='posted' AND created_at>=?",
                          (day,)).fetchone()[0]
         clips, saved = c.execute("""SELECT COUNT(DISTINCT cluster),
             COUNT(DISTINCT CASE WHEN saved=1 THEN cluster END) FROM clips""").fetchone()
-    return dict(contacts=contacts, overdue=overdue, today=today, pins=pins,
+    return dict(contacts=contacts, overdue=overdue, today=today, pins=pins, scheduled=scheduled,
+                agenda=agenda, tomorrow=end, stages=crm.STAGES, actions=crm.ACTIONS,
                 clips=clips, saved=saved, mode=telegram_bot._mode(), day=day)
 
 

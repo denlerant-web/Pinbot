@@ -237,3 +237,40 @@ def test_private_menus(local,monkeypatch):
     assert "ui:videos" not in str(sent[-1]["reply_markup"])
     assert all("fake-only" not in str(item) for item in sent)
 
+
+
+def test_home_agenda(local, monkeypatch):
+    from pinbot import crm, server
+    from starlette.testclient import TestClient
+    import datetime as dt
+
+    fixed = dt.datetime(2026, 12, 31, 23, 55, tzinfo=crm.ZONE)
+    monkeypatch.setattr(crm, "now", lambda: fixed)
+    day = crm.stamp(fixed.date(), 0)
+    with crm.database() as c:
+        for i, delta in enumerate([86400, 36000, -1, 0, 0, 86399]):
+            key = crm.insert(c, "42", f"person_{i}", f"studio_{i}", 0)
+            c.execute("UPDATE crm_contacts SET due=? WHERE id=?", (day + delta, key))
+        crm.insert(c, "42", "no_tasks", "no.tasks", 3)
+        other = crm.insert(c, "43", "other_user", "other.profile", 0)
+        c.execute("UPDATE crm_contacts SET due=? WHERE id=?", (day - 86400, other))
+    client = TestClient(server.mcp.streamable_http_app(streamable_http_path="/mcp", host="0.0.0.0"))
+    image = client.get("/mini/jarvis.webp")
+    assert image.status_code == 200 and image.content[8:12] == b"WEBP"
+    page = client.get("/mini")
+    assert "img-src 'self'" in page.headers["Content-Security-Policy"]
+    assert client.post("/mini/overview").status_code == 403
+    headers = {"X-Telegram-Init-Data": signed()}
+    result = client.post("/mini/overview", headers=headers)
+    assert "no-store" in result.headers["cache-control"]
+    d = result.json()
+    assert d["contacts"] == 7 and d["scheduled"] == 6
+    assert (d["overdue"], d["today"], d["tomorrow"]) == (1, 4, day + 86400)
+    assert [r["tg"] for r in d["agenda"]] == ["person_2", "person_3", "person_4", "person_1"]
+    for row, action in zip(d["agenda"], ("done", "later")):
+        change = dict(id=row["id"], rev=row["rev"], action=action)
+        assert client.post("/mini/partners", headers=headers, json=change).status_code == 200
+        assert client.post("/mini/partners", headers=headers, json=change).status_code == 409
+    updated = client.post("/mini/overview", headers=headers).json()
+    assert updated["overdue"] == 0 and updated["today"] == 3
+    assert updated["agenda"][0]["tg"] == "person_4"
