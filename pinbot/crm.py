@@ -245,7 +245,8 @@ def card(chat,r,mid=None,notice=""):
 def line(r, bot):
     name = f'<a href="https://t.me/{r["tg"]}">@{r["tg"]}</a>'
     stage = shortcut(bot, f'card_{r["id"]}', STAGES[r["stage"]].lower())
-    return f"{name} • <i>{stage}</i>"
+    instagram = f'<a href="https://www.instagram.com/{r["ig"]}/">Instagram</a>'
+    return f"{name} • <i>{stage}</i> • {instagram}"
 
 
 def hint(bot):

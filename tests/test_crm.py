@@ -333,6 +333,30 @@ def test_summary_many_long_handles(bot):
     assert len(calls[-1]["reply_markup"]["inline_keyboard"])==1
 
 
+def test_partner_row_uses_saved_instagram_profile(bot):
+    calls, clock = bot
+    say("@sample_one https://www.instagram.com/different.name/?igsh=discard")
+    press(calls, "Переговоры")
+    say("/start list_1")
+    assert ('<a href="https://t.me/sample_one">@sample_one</a> • '
+            '<i><a href="https://t.me/AI_helppbot?start=card_1">переговоры</a></i> • '
+            '<a href="https://www.instagram.com/different.name/">Instagram</a>') in calls[-1]["text"]
+    assert calls[-1]["disable_web_page_preview"]
+    say("/start card_1")
+    press(calls, "Исправить", "Instagram")
+    say("changed.profile")
+    say("/wrote @sample_one")
+    say("/new @sample_two instagram.com/another.profile")
+    clock[0] += dt.timedelta(days=1)
+    for cmd in ("/start list_0", "/find sample_", "/tasks", "/summary"):
+        say(cmd)
+        body = calls[-1]["text"]
+        for username, profile in (("sample_one","changed.profile"), ("sample_two","another.profile")):
+            row = next(s for s in body.splitlines() if "@"+username in s)
+            assert row.endswith(f' • <a href="https://www.instagram.com/{profile}/">Instagram</a>')
+        assert "different.name" not in body
+
+
 
 @pytest.mark.parametrize("waiting", ["limit", "videos", "add", "new", "ig", "confirm", "date",
                                      "search", "shortcut", "tg", "instagram", None])
