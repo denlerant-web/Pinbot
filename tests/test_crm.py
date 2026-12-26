@@ -61,6 +61,21 @@ def create(bot,stage="Написал",name="anna_user"):
     press(bot[0],stage)
 
 
+def test_partners_menu_without_summary_button(bot):
+    calls, _ = bot
+    for filled in (False, True):
+        if filled:
+            create(bot)
+        say("/partners")
+        rows = calls[-1]["reply_markup"]["inline_keyboard"]
+        assert all(b.get("callback_data") != "crm:summary" for row in rows for b in row)
+        assert [b["text"] for b in rows[1]] == (["Все контакты", "Задачи"] if filled else ["Задачи"])
+        press(calls, "Задачи")
+        assert "Задачи" in calls[-1]["text"]
+    say("/summary")
+    assert "Сводка" in calls[-1]["text"]
+
+
 def test_quick_and_daily(bot):
     calls,clock=bot
     create(bot)

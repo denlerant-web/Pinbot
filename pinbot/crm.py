@@ -168,10 +168,10 @@ def home(chat, mid=None):
     with database() as c:
         nums = counts(c,chat)
     total = sum(nums)
-    rows = [[button("＋ Новый контакт","new"),button("Найти","search")],
-            [button("Сводка","summary"),button("Задачи","list:tasks:0")]]
+    navigation = [button("Задачи","list:tasks:0")]
     if total:
-        rows.append([button("Все контакты","list:all:0")])
+        navigation.insert(0, button("Все контакты","list:all:0"))
+    rows = [[button("＋ Новый контакт","new"),button("Найти","search")], navigation]
     footer = [tg.main_button()]
     if tg.dashboard_url().startswith("https://"):
         footer.insert(0,tg.mini_button("Миниапп", "partners"))
