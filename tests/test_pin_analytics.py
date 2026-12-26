@@ -94,7 +94,7 @@ def test_private_button(local,monkeypatch):
     monkeypatch.setattr(tg,"_call",lambda m,**kw:sent.append(kw))
     for command in ["/dashboard","/settings","/stats"]:
         tg._command("42",command)
-        assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]=="https://example.org/mini"
+        assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]=="https://example.org/mini?tab=analytics"
         assert "fake-only" not in str(sent)
 
 
@@ -143,3 +143,97 @@ def test_feed_authorization(local,monkeypatch):
     monkeypatch.setattr(tg,"_call",lambda m,**kw:sent.append(kw))
     tg._command("42","/trends")
     assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"].endswith("?tab=trends")
+
+
+def test_shared_partners(local, monkeypatch):
+    from pinbot import crm, server
+    from starlette.testclient import TestClient
+    client = TestClient(server.mcp.streamable_http_app(streamable_http_path="/mcp",host="0.0.0.0"))
+    for path in ("/", "/mini", "/mini/"):
+        page = client.get(path)
+        assert page.status_code == 200 and 'id="partners"' in page.text
+    def call(uid=42, change=None, path="/mini/partners", age=0):
+        return client.post(path, headers={"X-Telegram-Init-Data":signed(uid, age)}, json=change)
+    extra = int(tg.SECONDARY_ID)
+    assert call(extra).status_code == 403
+    db.set_state("tg_me", "AI_helppbot")
+    tg._bind_workspace({"username":"AI_helppbot"})
+    new = dict(action="new",tg="@example_one",ig="https://instagram.com/demo.profile/",stage=0)
+    for path in ("/mini/partners", "/mini/overview", "/mini/trends", "/mini/data"):
+        assert call(43, new, path).status_code == 403
+        assert call(extra, new, path, 920).status_code == 403
+    assert not call().json()["items"]
+    for change in ([], {}, dict(new,stage=True),dict(new,stage=8),dict(new,tg="<script>"),
+                   dict(new,ig="https://instagram.com/reel/123"),dict(new,tg="a"*3000)):
+        assert call(extra,change).status_code==400
+    result = call(extra,new)
+    assert "no-store" in result.headers["cache-control"]
+    r = result.json()["items"][0]
+    assert set(r)=={"tg","ig","stage","id","rev","due","task"}
+    assert r["tg"]=="example_one" and r["due"]==result.json()["tomorrow"]+36000
+    assert call().json()["items"]==[r] and crm.select("42",r["id"])["ig"]=="demo.profile"
+    assert call(extra,dict(new,tg="@EXAMPLE_ONE",ig="other")).status_code==409
+    assert call(extra,path="/mini/overview").json()["contacts"]==1
+    sent=[]
+    monkeypatch.setattr(tg,"_call",lambda m,**kw:sent.append(kw))
+    tg._command("42","/deal @example_one")
+    assert call(extra,dict(r,action="delete")).json()=={"error":"stale"}
+    def act(action,**values):
+        row=call().json()["items"][0]
+        return call(extra,dict(row,action=action,**values)).json()["items"]
+    assert act("edit",tg="demo_two",stage=1)[0]["due"] is None
+    assert act("schedule",task=2,when="2039-10-12T08:13")[0]["task"]==2
+    assert act("later")[0]["due"]==result.json()["tomorrow"]+36000
+    assert act("done")[0]["due"] is None
+    assert act("delete")==[]
+    db.set_state("tg_owner",json.dumps({"id":"99","code":"unit"}))
+    assert call(extra).status_code==call(42).status_code==403
+
+
+def test_private_menus(local,monkeypatch):
+    from pinbot import crm
+    extra = int(tg.SECONDARY_ID)
+    sent, menus = [], {}
+    def fake(method,**kw):
+        if method=="getChatMenuButton":
+            return menus.get(kw["chat_id"],{})
+        if method=="setChatMenuButton":
+            menus[kw["chat_id"]]=kw["menu_button"]
+        if method=="getMyCommands":
+            return []
+        if method in ("sendMessage","editMessageText"):
+            sent.append(kw)
+        return True
+    monkeypatch.setattr(tg,"_call",fake)
+    monkeypatch.setattr(tg,"_waiting",{})
+    monkeypatch.setattr(crm,"forms",{})
+    db.set_state("tg_me", "AI_helppbot")
+    tg._bind_workspace({"username":"AI_helppbot"})
+    def say(uid,text):
+        tg.handle({"message":{"chat":{"type":"private","id":uid},"from":{"id":uid},"text":text}})
+    say(55,"/menu")
+    assert not sent
+    say(extra,"/start")
+    assert menus[str(extra)]["web_app"]["url"]=="https://example.org/mini"
+    rows=sent[-1]["reply_markup"]["inline_keyboard"]
+    assert [b["text"] for row in rows for b in row]==[tg.B_PIN,tg.B_PARTNERS,tg.B_TRENDS,tg.B_APP,tg.B_MAIN]
+    assert rows[1][1]["web_app"]["url"]=="https://example.org/mini"
+    say(42,"/new")
+    say(extra,"/new @hello_demo instagram.com/example.one")
+    assert tg._waiting=={"42":"crm"} and sent[-1]["chat_id"]==str(extra)
+    say(42,"/summary")
+    assert "Контакты · 1" in sent[-1]["text"]
+    say(extra,"/partners")
+    assert "tab=partners" in str(sent[-1]["reply_markup"])
+    say(extra,"/find hello_demo")
+    assert "@hello_demo" in sent[-1]["text"]
+    assert crm.select("42",1)["stage"]==0
+    say(extra,"/talk @hello_demo")
+    assert crm.select("42",1)["stage"]==1
+    with crm.database() as c:
+        assert [row["owner"] for row in c.execute("SELECT owner FROM crm_daily")]==["42"]
+    say(extra,"/pinterest")
+    assert "ui:pause" in str(sent[-1]["reply_markup"])
+    assert "ui:videos" not in str(sent[-1]["reply_markup"])
+    assert all("fake-only" not in str(item) for item in sent)
+

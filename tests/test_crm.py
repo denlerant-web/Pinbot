@@ -27,7 +27,7 @@ def bot(tmp_path,monkeypatch):
         assert str(kw["chat_id"])=="42" and len(kw["text"])<4096
         for row in kw["reply_markup"].get("inline_keyboard",[]):
             for b in row:
-                assert len(b["callback_data"].encode())<=64
+                assert "web_app" in b or len(b["callback_data"].encode())<=64
         calls.append(kw)
     monkeypatch.setattr(tg,"_call",fake)
     monkeypatch.setattr(crm.time,"sleep",lambda s:None)
@@ -180,7 +180,7 @@ def test_pages_and_report(bot):
     press(calls,"Все задачи","Далее","Далее")
     assert "Страница 3 из 3" in calls[-1]["text"]
     say("/menu")
-    assert [crm.MENU,crm.REPORT] in calls[-1]["reply_markup"]["keyboard"]
+    assert tg.B_PARTNERS in [b["text"] for b in calls[-1]["reply_markup"]["inline_keyboard"][0]]
 
 
 def test_invalid_profiles(bot):

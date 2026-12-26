@@ -1,7 +1,6 @@
 """Telegram bot for Denis: stats, pause/resume, pins per day, A/B test, adding Pinterest accounts, error alerts.
 
-Token and claim code live only in .env on the server (bash set-bot.sh). The bot answers one person: the
-owner who opened it with /start <claim code>. A new claim code (running set-bot.sh again) resets the owner.
+The primary login uses the claim code. One additional Telegram ID can manage the same workspace.
 """
 import datetime as dt
 import hmac
@@ -30,13 +29,84 @@ _waiting: dict[str, str] = {}
 _pending: dict[str, tuple] = {}
 
 
+B_PIN, B_PARTNERS, B_TRENDS = "📌 Pinterest", "👥 Партнёры", "🔥 Тренды"
+B_APP, B_MAIN = "📱 Миниапп", "🏠 Главное меню"
+
+
+def main_button():
+    return {"text": B_MAIN, "callback_data": "ui:home"}
+
+
+def mini_button(text, tab=""):
+    url = dashboard_url()
+    if not url.startswith("https://"):
+        return {"text": text, "callback_data": "ui:app"}
+    return {"text": text, "web_app": {"url": url + ("?tab=" + tab if tab else "")}}
+
+
+def _main_rows():
+    return [[{"text": B_PIN, "callback_data":"ui:pinterest"},
+             {"text": B_PARTNERS, "callback_data":"crm:home"}],
+            [{"text": B_TRENDS, "callback_data":"ui:trends"}, mini_button(B_APP)],
+            [main_button()]]
+
+
 def _keyboard(chat):
     if chat in _waiting:
-        keys = [[B_CANCEL, B_HOME]]
-    else:
-        switch = B_RESUME if db.get_state("paused") == "1" else B_PAUSE
-        keys = [[B_HOME, B_STATS], [B_PLAN, switch], [crm.MENU, crm.REPORT], [B_POSTS, B_SETTINGS]]
-    return {"keyboard": keys, "resize_keyboard": True, "is_persistent": True}
+        return _inline([(B_CANCEL, "ui:cancel"), (B_MAIN, "ui:home")])
+    return {"inline_keyboard": [[main_button()]]}
+
+
+def _screen(chat, message_id, text, rows, **extra):
+    if message_id and len(text) < 3900:
+        try:
+            return _call("editMessageText", chat_id=chat, message_id=message_id, text=text,
+                         reply_markup={"inline_keyboard": rows}, **extra)
+        except RuntimeError as exc:
+            if "message is not modified" in str(exc):
+                return
+    return send(text, chat, reply_markup={"inline_keyboard":rows}, **extra)
+
+
+def _home(chat, message_id=None):
+    # Telegram keeps old reply keyboards until a message explicitly removes them.
+    if db.get_state("tg_inline_menu:"+chat) != chat:
+        send("Теперь разделы под сообщением. Чтобы вернуться сюда, отправь /menu.", chat,
+             reply_markup={"remove_keyboard": True}, disable_notification=True)
+        if not db.get_state("tg_send_error"):
+            db.set_state("tg_inline_menu:"+chat, chat)
+    from . import trends
+    with crm.database() as c:
+        people = sum(crm.counts(c, chat))
+        due = c.execute("SELECT COUNT(*) FROM crm_contacts WHERE owner=? AND due<?",
+                        (workspace(chat), crm.stamp(crm.now().date()+dt.timedelta(days=1),0))).fetchone()[0]
+        midnight = dt.datetime.now(_zone()).replace(hour=0,minute=0,second=0,microsecond=0)
+        pins = c.execute("SELECT COUNT(*) FROM posts WHERE status='posted' AND created_at>=?",
+                         (midnight.timestamp(),)).fetchone()[0]
+    clips = trends.summary()["unique_clips"]
+    _screen(chat, message_id, f"<b>Джарвис</b>  ·  {midnight:%d.%m}\n\n"
+         f"📌 <b>Pinterest</b>   ·   Пинов сегодня  {pins}\n"
+         f"👥 <b>Партнёры</b>   ·   {people}   ·   Задач  {due}\n"
+         f"🔥 <b>Тренды</b>   ·   Видео  {clips}\n\n"
+         "<i>Быстрые команды доступны через /</i>", _main_rows(), parse_mode="HTML")
+
+
+def _pin_rows():
+    paused = db.get_state("paused") == "1"
+    switch = (B_RESUME,"ui:resume") if paused else (B_PAUSE,"ui:pause")
+    keys = _inline([(B_STATS,"ui:stats"), (B_POSTS,"ui:posts")],
+                   [(B_PLAN,"ui:schedule"), switch],
+                   [(B_SETTINGS,"ui:settings"), (B_HELP,"ui:help")])["inline_keyboard"]
+    return keys + [[_dashboard_button()], [main_button()]]
+
+
+def _trend_menu(chat, message_id=None):
+    keys = [[mini_button("🔥 Видеотренды", "trends")],
+            [mini_button("Новые", "fresh"), mini_button("Избранное", "saved")],
+            [mini_button("Каналы и уведомления", "settings")],
+            [{"text": "Каналы в боте", "callback_data": "ui:videos"}], [main_button()]]
+    _screen(chat, message_id, "<b>🔥 Тренды</b>\n\nСравнивай просмотры и рост роликов, сохраняй идеи "
+         "и управляй источниками.", keys, parse_mode="HTML")
 
 
 def _inline(*rows):
@@ -67,6 +137,26 @@ def owner() -> str:
     if not code or not isinstance(o, dict) or o.get("code") != code:
         return ""
     return str(o.get("id") or "")
+
+
+SECONDARY_ID = "7485879195"
+
+
+def _bind_workspace(me):
+    # Only for this existing bot and its current owner. Do not follow a transfer.
+    primary = owner()
+    if (primary and me.get("username","").lower() == "ai_helppbot"
+            and not db.get_state("tg_shared_workspace")):
+        db.set_state("tg_shared_workspace", primary)
+
+
+def workspace(chat):
+    primary = owner()
+    if primary and (str(chat) == primary or
+            (str(chat) == SECONDARY_ID and db.get_state("tg_shared_workspace") == primary
+             and (db.get_state("tg_me") or "").lower() == "ai_helppbot")):
+        return primary
+    return ""
 
 
 def send(text: str, chat: str | None = None, **extra) -> None:
@@ -120,7 +210,7 @@ def _overview(details=False):
     tz = _zone()
     now = dt.datetime.now(tz)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    lines = ["Пин  ·  " + now.strftime("%d.%m"), _mode()]
+    lines = ["📌 Pinterest  ·  " + now.strftime("%d.%m"), _mode()]
     accounts = _accounts()
     if not accounts:
         lines.append("\nДобавьте профиль в разделе «Настройки».")
@@ -391,7 +481,10 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
 
 def diagnostics() -> dict:
     chat = owner()
-    return {"menu_version": 3, "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": _keyboard(chat)["keyboard"],
+    return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
+            "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
+            "secondary_enabled": bool(workspace(SECONDARY_ID)),
+            "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
 
@@ -399,19 +492,16 @@ def diagnostics() -> dict:
 def _dashboard_button():
     if not dashboard_url().startswith("https://"):
         return {"text": B_DASH, "callback_data": "ui:dashboard"}
-    return {"text": "📈 Открыть дашборд", "web_app": {"url": dashboard_url()}}
+    return mini_button("📈 Аналитика Pinterest", "analytics")
 
 
-def _settings(chat: str) -> None:
+def _settings(chat: str, message_id=None) -> None:
     switch = ("Выключить A/B", "ui:ab_off") if _ab_enabled() else ("Включить A/B", "ui:ab_on")
     markup = _inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
-                     [(B_VIDEO, "ui:videos"), switch],
-                     [(B_HELP, "ui:help"), (B_HOME, "ui:home")])
-    if dashboard_url().startswith("https://"):
-        markup["inline_keyboard"].insert(0,[{"text":"🔥 Видеотренды","web_app":{"url":dashboard_url()+"?tab=trends"}}])
+                     [switch], [(B_PIN, "ui:pinterest"), (B_MAIN, "ui:home")])
     markup["inline_keyboard"].insert(0, [_dashboard_button()])
-    send("⚙️ Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
-         "A/B-тест меняет оформление пинов для всех аккаунтов.", chat, reply_markup=markup)
+    _screen(chat, message_id, "⚙️ Pinterest · Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
+         "A/B-тест меняет оформление пинов для всех аккаунтов.", markup["inline_keyboard"])
 
 
 def _video_prompt(vid, msg, chat):
@@ -439,7 +529,7 @@ def _callback(q):
         pass
     chat = str(q["from"]["id"])
     origin = q.get("message", {}).get("chat", {})
-    if not chat or chat != owner() or origin.get("type") != "private" or str(origin.get("id")) != chat:
+    if not chat or not workspace(chat) or origin.get("type") != "private" or str(origin.get("id")) != chat:
         return
     action, _, value = q.get("data", "").partition(":")
     if action == "crm":
@@ -468,19 +558,40 @@ def _callback(q):
             _command(chat, "/ab")
         else:
             _settings(chat)
-    elif action == "ui" and value in ("home", "limit", "add", "videos", "dashboard", "help"):
-        _command(chat, "/" + value)
+    elif action == "ui" and value in (
+            "home", "limit", "add", "videos", "dashboard", "help", "pinterest", "trends",
+            "stats", "posts", "schedule", "settings", "pause", "resume", "cancel", "app"):
+        _command(chat, "/" + value, q.get("message", {}).get("message_id"))
 
 
-def _register_commands():
-    """Only show the CRM command menu in the owner's private Telegram chat."""
-    chat = owner()
-    if not chat or not token():
+def _register_app(chat=None):
+    # Telegram's private-chat menu is separate from the Main Mini App in BotFather.
+    chat = chat or owner()
+    if not workspace(chat) or not token() or not dashboard_url().startswith("https://"):
         return
-    commands = {**crm.COMMANDS, "menu":"Главное меню", "stats":"Статистика Pinterest",
-                "posts":"Последние пины", "schedule":"Расписание", "trends":"Видеотренды",
+    state = "tg_app_menu" if chat == owner() else "tg_secondary_menu"
+    try:
+        button = {"type":"web_app", "text":"Миниапп", "web_app":{"url":dashboard_url()}}
+        if _call("getChatMenuButton", chat_id=chat) != button:
+            _call("setChatMenuButton", chat_id=chat, menu_button=button)
+        actual = _call("getChatMenuButton", chat_id=chat)
+        ok = (actual.get("type") == "web_app" and actual.get("web_app",{}).get("url")==dashboard_url())
+        db.set_state(state, "ready" if ok else "mismatch")
+    except Exception as exc:
+        db.set_state(state, type(exc).__name__)
+
+
+def _register_commands(chat=None):
+    """Install commands for an authorized private chat."""
+    chat = chat or owner()
+    if not workspace(chat) or not token():
+        return
+    commands = {"menu":"Главное меню", "pinterest":"Pinterest", "partners":"Партнёры",
+                "trends":"Тренды", "app":"Миниапп", **crm.COMMANDS, "stats":"Статистика Pinterest",
+                "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
+    state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
     scope = {"type":"chat","chat_id":chat}
     try:
         existing = _call("getMyCommands",scope=scope)
@@ -491,12 +602,12 @@ def _register_commands():
         menu = [{"command":name,"description":label} for name,label in commands.items()]
         if existing!=menu:
             _call("setMyCommands",scope=scope,commands=menu)
-        db.set_state("tg_crm_commands","ready")
+        db.set_state(state,"ready")
     except Exception as exc:
-        db.set_state("tg_crm_commands",type(exc).__name__)
+        db.set_state(state,type(exc).__name__)
 
 
-def _command(chat, text):
+def _command(chat, text, message_id=None):
     if text in (crm.REPORT, "/summary"):
         return crm.summary(chat)
     crm.clear(chat)
@@ -510,12 +621,19 @@ def _command(chat, text):
                 return
             if cmd in crm.COMMANDS:
                 return crm.command(chat,cmd,parts[1] if len(parts)>1 else "")
-    if text in (B_HOME, "/home", "/start", "/menu", B_CANCEL, "/cancel"):
-        send(_overview(), chat)
-    elif text in (crm.MENU, "/crm"):
+    if text in (B_HOME, B_MAIN, "/home", "/start", "/menu", B_CANCEL, "/cancel", "Главное меню"):
+        _home(chat, message_id)
+    elif text in (B_PIN, "Pinterest", "/pinterest"):
+        _screen(chat, message_id, _overview(), _pin_rows())
+    elif text in (B_APP, "Миниапп", "/app"):
+        if not dashboard_url().startswith("https://"):
+            return send("Адрес миниаппа пока не настроен.", chat)
+        send("Джарвис · Миниапп", chat, reply_markup={"inline_keyboard": [
+             [mini_button("Открыть приложение")], [main_button()]]})
+    elif text in (B_PARTNERS, "Партнёры", "Партнеры", "/partners", crm.MENU, "/crm"):
         crm.home(chat)
     elif text in (B_STATS, "/stats"):
-        send(stats_text(), chat, reply_markup={"inline_keyboard": [[_dashboard_button()]]})
+        _screen(chat, message_id, stats_text(), [[_dashboard_button()], [{"text": B_PIN, "callback_data":"ui:pinterest"}, main_button()]])
     elif text in (B_POSTS, "/posts"):
         with db.conn() as c:
             pins = c.execute("SELECT title, account_id, created_at, pin_id FROM posts "
@@ -531,12 +649,12 @@ def _command(chat, text):
                 buttons.append({"text":str(i), "url":f"https://www.pinterest.com/pin/{pin['pin_id']}/"})
         if not pins:
             lines.append("Здесь появятся опубликованные пины.")
-        markup = {"inline_keyboard":[buttons]} if buttons else None
-        send("\n".join(lines), chat, reply_markup=markup)
+        markup = {"inline_keyboard": ([buttons] if buttons else []) + [[{"text": B_PIN, "callback_data":"ui:pinterest"}, main_button()]]}
+        _screen(chat, message_id, "\n".join(lines), markup["inline_keyboard"])
     elif text in (B_PLAN, "/schedule"):
-        send(_schedule(), chat)
+        _screen(chat, message_id, _schedule(), _pin_rows())
     elif text in (B_SETTINGS, "/settings"):
-        _settings(chat)
+        _settings(chat, message_id)
     elif text in (B_HELP, "/help"):
         send("💬 Как пользоваться ботом\n\n"
              "/crm — контакты     /summary — сводка\n"
@@ -549,25 +667,24 @@ def _command(chat, text):
              "/talk @username — переговоры\n"
              "/deal @username — сотрудничество, проверить через день\n"
              "/reject @username — отказ\n\n"
-             "Обзор — план на сегодня и последние публикации.\n"
+             "/menu — главное меню    /app — миниапп\n"
+             "/pinterest — обзор    /trends — тренды и каналы\n"
              "Статистика — результаты пинов за неделю.\n"
              "Расписание — дневные и ночные окна.\n"
-             "Настройки — аккаунты, лимиты, каналы, тесты и дашборд.\n\n"
+             "Настройки — аккаунты, лимиты, тесты и дашборд.\n\n"
              "Пришлите видео до 20 МБ и подтвердите отправку.\n"
              "/cancel — отменить ввод и вернуться в обзор.", chat)
     elif text in (B_PAUSE, "/pause", B_RESUME, "/resume"):
         pause = text in (B_PAUSE, "/pause")
         db.set_state("paused", "1" if pause else "0")
-        send(_mode() + "\nИзменение касается расписания всех аккаунтов.", chat)
-    elif text == "/trends" and dashboard_url().startswith("https://"):
-        send("Видео из ваших каналов · просмотры, рост и избранное", chat,
-             reply_markup={"inline_keyboard":[[{"text":"🔥 Видеотренды",
-                                                "web_app":{"url":dashboard_url()+"?tab=trends"}}]]})
+        _screen(chat, message_id, _mode() + "\nИзменение касается расписания всех аккаунтов.", _pin_rows())
+    elif text in (B_TRENDS, "Тренды", "/trends"):
+        _trend_menu(chat, message_id)
     elif text in (B_DASH, "/dashboard"):
         if not env("PUBLIC_BASE_URL").startswith("https://"):
             return send("Защищённая ссылка пока недоступна.", chat)
         send("Аналитика Pinterest · выберите аккаунт и период в приложении.", chat,
-             reply_markup={"inline_keyboard": [[_dashboard_button()]]})
+             reply_markup={"inline_keyboard": [[_dashboard_button()], [main_button()]]})
     elif text in (B_AB, "/ab"):
         _toggle_ab(chat)
     elif text in (B_LIMIT, "/limit"):
@@ -609,9 +726,13 @@ def handle(update: dict) -> None:
                         "Отправьте только код в этом чате.", chat, reply_markup={"remove_keyboard": True})
         db.set_state("tg_owner", json.dumps({"id": chat, "code": code}))
         _register_commands()
+        _register_app()
         text = "/start"
-    elif chat != current:
+    elif not workspace(chat):
         return
+    elif chat != current and (text in ("/menu", "/start") or db.get_state("tg_secondary_menu") != "ready"):
+        _register_commands(chat)
+        _register_app(chat)
     db.set_state("tg_last_message", time.strftime("%H:%M:%S UTC: owner", time.gmtime()))
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
                                .startswith("video/") else None)
@@ -622,7 +743,7 @@ def handle(update: dict) -> None:
         return _video_prompt(vid, msg, chat)
     if text.startswith("/start "):
         text = "/start"
-    if text.startswith("/") or text in (B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,
+    if text.startswith("/") or text in (B_PIN, B_PARTNERS, B_TRENDS, B_APP, B_MAIN, B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,
                                          B_DASH, B_PAUSE, B_RESUME, B_LIMIT, B_ADD, B_AB, B_VIDEO, crm.MENU, crm.REPORT):
         return _command(chat, text)
     if chat in _waiting:
@@ -633,20 +754,28 @@ def handle(update: dict) -> None:
         return {"limit": _set_limit, "add": _add_account, "videos": _video_edit}[_waiting[chat]](text, chat)
     if crm.quick(chat, text):
         return
-    send("Нажмите «Обзор» или выберите раздел в меню.", chat)
+    if text in ("Партнёры","Партнеры","Pinterest","Тренды","Миниапп","Главное меню"):
+        return _command(chat, text)
+    _home(chat)
 
 
 def _loop() -> None:
     offset = 0
     try:
         me = _call("getMe")
+        db.set_state("tg_profile_app", "configured" if me.get("has_main_web_app") else "missing")
         hook = _call("getWebhookInfo").get("url", "")
         db.set_state("tg_me", me.get("username", ""))
+        _bind_workspace(me)
         if hook:  # another service receives this bot's messages; getUpdates would fail
             db.set_state("tg_error", f"webhook set: {hook.split('/')[2] if '//' in hook else hook}"[:200])
     except Exception as e:
         db.set_state("tg_error", f"start: {type(e).__name__}")
     _register_commands()
+    _register_app()
+    if workspace(SECONDARY_ID) and db.get_state("tg_secondary_menu") == "ready":
+        _register_commands(SECONDARY_ID)
+        _register_app(SECONDARY_ID)
     while True:
         try:
             updates = _call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "my_chat_member"])
@@ -658,8 +787,9 @@ def _loop() -> None:
                 except Exception as exc:
                     log.warning("telegram update failed: %s", type(exc).__name__)
                     db.set_state("tg_handler_error", type(exc).__name__)
-                    if str(u.get("message", {}).get("chat", {}).get("id")) == owner():
-                        send("Не получилось завершить действие. Откройте /menu и проверьте состояние.")
+                    chat = str(u.get("message", {}).get("chat", {}).get("id"))
+                    if workspace(chat):
+                        send("Не получилось завершить действие. Откройте /menu и проверьте состояние.", chat)
                 else:
                     if db.get_state("tg_handler_error"):
                         db.set_state("tg_handler_error", "")

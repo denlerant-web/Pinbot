@@ -47,14 +47,16 @@ def test_claim_must_match(bot):
 
 def test_menu_and_pause(bot):
     say("/start")
+    assert "Джарвис" in bot[-1][1]["text"]
+    click("ui:pinterest")
     assert "anna" in bot[-1][1]["text"]
     say("/pause")
-    keys=bot[-1][1]["reply_markup"]["keyboard"]
+    keys=[[b["text"] for b in row] for row in bot[-1][1]["reply_markup"]["inline_keyboard"]]
     assert tg.B_RESUME in keys[1] and tg.B_PAUSE not in keys[1]
     say(tg.B_PLAN)
     assert "08:00" in bot[-1][1]["text"]
     say("/resume")
-    assert tg.B_PAUSE in bot[-1][1]["reply_markup"]["keyboard"][1]
+    assert tg.B_PAUSE in [b["text"] for b in bot[-1][1]["reply_markup"]["inline_keyboard"][1]]
 
 
 def test_retry_limit_cap_cancel(bot):
@@ -160,3 +162,18 @@ def test_video_channels_distinct(bot):
     say(tg.B_VIDEO)
     say("-sample")
     assert json.loads(db.get_state("video_channels")) == []
+
+
+def test_section_navigation_edits_one_message(bot,monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL","https://example.org")
+    say("/menu")
+    for action, target in [("ui:pinterest","ui:settings"),("ui:settings","ui:limit"),
+                           ("ui:home","crm:home"),("crm:home","tab=partners"),
+                           ("ui:home","ui:trends"),("ui:trends","tab=saved")]:
+        tg.handle({"callback_query":{"from":{"id":7},"id":"a",
+                   "message":{"chat":{"id":7,"type":"private"},"message_id":37},"data":action}})
+        method, body = bot[-1]
+        assert method=="editMessageText" and body["message_id"]==37
+        assert target in str(body["reply_markup"])
+    assert db.get_state("paused") is None
+
