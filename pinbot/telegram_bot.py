@@ -406,7 +406,8 @@ def _video_menu(chat: str) -> None:
     lines += ["@"+escape(ch) for ch in chs] or ["<i>Каналы пока не добавлены.</i>"]
     lines += ["", f"Получатель  •  <b>{escape(group)}</b>" if group else
               "<i>Добавь бота в группу для получения видео.</i>", "",
-              "Добавить  •  <code>@channel</code>", "Убрать  •  <code>-channel</code>",
+              "Добавить  •  <code>+channel</code>", "Убрать  •  <code>-channel</code>",
+              "Один @ник всегда открывает партнёров.",
               "<i>Каждый канал с новой строки. При добавлении бот отправит в группу до двух последних видео.</i>"]
     send("\n".join(lines),chat,parse_mode="HTML")
 
@@ -418,7 +419,7 @@ def _video_edit(text: str, chat: str) -> None:
     for part in re.split(r"[\s,]+", text.strip()):
         if not part:
             continue
-        name = videos.channel_name(part.lstrip("-"))
+        name = videos.channel_name(part.removeprefix("+").removeprefix("-"))
         if not name:
             bad.append(part)
         elif part.startswith("-"):
@@ -677,7 +678,8 @@ def _command(chat, text, message_id=None):
                 "<b>Быстрые команды</b>\n/menu  Главное меню     /app  Миниапп\n\n"
                 "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
                 "/summary  Сводка     /tasks  Задачи\n/remind  Назначить напоминание\n\n"
-                "<b>Добавить контакт</b>\n/new  Заполнить по шагам\n"
+                "<b>Добавить контакт</b>\nПришли @ник или t.me/username из любого раздела.\n"
+                "<i>Если контакт уже есть, открою карточку.</i>\n/new  Заполнить по шагам\n"
                 "<code>/new @username instagram.com/profile</code>\n"
                 "<i>В одну строку — сразу со статусом «Написал».</i>\n\n"
                 "<b>Сменить статус</b>  •  <i>добавь @ник</i>\n"
@@ -762,14 +764,15 @@ def handle(update: dict) -> None:
     if text.startswith("/") or text in (B_PIN, B_PARTNERS, B_TRENDS, B_APP, B_MAIN, B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,
                                          B_DASH, B_PAUSE, B_RESUME, B_LIMIT, B_ADD, B_AB, B_VIDEO, crm.MENU, crm.REPORT):
         return _command(chat, text)
+    # An explicit partner handle takes precedence over every unfinished form.
+    if text and crm.quick(chat, text):
+        return
     if chat in _waiting:
         if not text:
             return send("Пришлите текст или нажмите «Отмена».", chat)
         if _waiting[chat] == "crm":
             return crm.answer(chat, text)
         return {"limit": _set_limit, "add": _add_account, "videos": _video_edit}[_waiting[chat]](text, chat)
-    if crm.quick(chat, text):
-        return
     if text in ("Партнёры","Партнеры","Pinterest","Тренды","Миниапп","Главное меню"):
         return _command(chat, text)
     _home(chat)

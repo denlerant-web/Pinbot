@@ -255,7 +255,7 @@ def test_quick_commands(bot):
     press(calls,"Проконсультировать","Через час")
     assert "16:12" in calls[-1]["text"]
     say("/deal")
-    say("@anna_user")
+    say("anna_user")
     assert "01.01" in calls[-1]["text"]
     say("/tasks")
     assert "проконтролировать" in calls[-1]["text"].lower()
@@ -331,4 +331,70 @@ def test_summary_many_long_handles(bot):
     assert "Сегодня · 5" in calls[-1]["text"]
     assert calls[-1]["text"].count("start=card_")==8
     assert len(calls[-1]["reply_markup"]["inline_keyboard"])==1
+
+
+
+@pytest.mark.parametrize("waiting", ["limit", "videos", "add", "new", "ig", "confirm", "date",
+                                     "search", "shortcut", "tg", "instagram", None])
+def test_handle_interrupts_every_form(bot, waiting):
+    calls, _ = bot
+    create(bot, "Переговоры", "previous_partner")
+    if waiting in ("limit","videos","add"):
+        tg._waiting["42"] = waiting
+    elif waiting:
+        crm.wait("42", waiting, id=1, rev=1, name="previous_partner", cmd="reject", task=2)
+    tg._pending["42"] = ("old-video",)
+    say("@fresh_contact")
+    assert crm.forms["42"]["mode"] == "ig"
+    assert crm.forms["42"]["name"] == "fresh_contact"
+    assert "42" not in tg._pending and tg._waiting == {"42":"crm"}
+    assert "2 из 3" in calls[-1]["text"] and not crm.select("42",2)
+    say("https://www.instagram.com/new.profile/?igsh=abc")
+    assert "3 из 3" in calls[-1]["text"] and not crm.select("42",2)
+    press(calls,"Написал")
+    r = crm.select("42",2)
+    assert r["tg"]=="fresh_contact" and r["ig"]=="new.profile" and r["task"]==0 and r["due"]
+    assert crm.select("42",1)["rev"] == 1
+    assert not db.get_state("video_channels") and not tg._waiting
+
+
+def test_new_username_replaces_only_own_draft(bot):
+    calls,_=bot
+    crm.wait("other","ig",name="separate")
+    say("@old_draft instagram.com/old.draft")
+    stale=btn(calls,"Отказ")
+    say("https://t.me/fresh_name")
+    say("@last_name")
+    click(stale)
+    assert crm.forms["42"]["name"]=="last_name" and not crm.select("42",1)
+    say("last.profile")
+    press(calls,"Сотрудничество")
+    assert crm.select("42",1)["tg"]=="last_name" and crm.select("42",1)["task"]==1
+    assert crm.forms["other"]["name"]=="separate"
+    say("/reject")
+    say("@LAST_NAME")
+    assert "Контакт уже есть" in calls[-1]["text"] and "last.profile" in calls[-1]["text"]
+    assert crm.select("42",1)["stage"]==2 and not crm.select("42",2)
+    say("/reject @last_name")
+    assert crm.select("42",1)["stage"]==3
+
+
+def test_quick_links_and_explicit_edits(bot):
+    calls,_=bot
+    say("/videos")
+    say("https://telegram.me/first_user instagram.com/ig.demo")
+    press(calls,"Переговоры")
+    assert not db.get_state("video_channels")
+    press(calls,"Исправить","Telegram")
+    say("renamed_user")
+    assert crm.select("42",1)["tg"]=="renamed_user"
+    say("/videos")
+    say("+demo_channel")
+    assert json.loads(db.get_state("video_channels"))==["demo_channel"]
+    say("/videos")
+    say("t.me/other_user")
+    assert crm.forms["42"]["name"]=="other_user"
+    assert json.loads(db.get_state("video_channels"))==["demo_channel"]
+    say("@untrusted_user",uid=99)
+    assert "99" not in crm.forms and crm.forms["42"]["name"]=="other_user"
 

@@ -59,7 +59,7 @@ def defaults(stage):
 
 
 def parse_handle(raw, network, bare=False):
-    domain = r"(?:t\.me|telegram\.me)" if network == "tg" else r"(?:www\.|m\.)?instagram\.com"
+    domain = r"(?:www\.)?(?:t\.me|telegram\.me)" if network == "tg" else r"(?:www\.|m\.)?instagram\.com"
     m = re.fullmatch(rf"(?:https?://)?{domain}/@?([^/?#\s]+)/?(?:[?#]\S*)?",raw.strip(),re.I)
     if m:
         name = m[1]
@@ -440,16 +440,39 @@ def ask(chat,mode,prompt,mid=None,**kwargs):
     return send(chat,prompt,[[button("Отмена","home")]],mid)
 
 
-def quick(chat,text):
-    if parsed:=pair(text):
-        tg._pending.pop(chat,None)
-        draft(chat,*parsed)
-        return True
-    if text.startswith(("@","t.me/","https://t.me/")) and (name:=parse_handle(text,"tg")):
-        tg._pending.pop(chat,None)
-        ask(chat,"ig",f"<b>2 из 3 · Instagram</b>\nTelegram · @{name}\n\nПришли ссылку на профиль.",name=name)
-        return True
-    return False
+def by_username(chat, name):
+    with database() as c:
+        return c.execute("SELECT * FROM crm_contacts WHERE owner=? AND tg=?",
+                         (tg.workspace(chat), name)).fetchone()
+
+
+def start_partner(chat, name):
+    existing = by_username(chat, name)
+    if existing:
+        clear(chat)
+        return card(chat, existing, notice="<b>Контакт уже есть</b>")
+    return ask(chat, "ig", f"<b>2 из 3 · Instagram</b>\nTelegram • @{name}\n\n"
+               "Пришли ссылку на профиль Instagram или ник без @.\n"
+               "<i>Новый @ник начнёт другую карточку.</i>", name=name)
+
+
+def quick(chat, text):
+    """Intercept explicit Telegram profiles, not arbitrary form input or commands."""
+    name = parse_handle(text, "tg")
+    parsed = pair(text) if not name else None
+    if parsed and tg._waiting.get(chat) == "videos" and "instagram.com/" not in text.lower():
+        # Keep bulk channel edits such as @first @second distinct from TG + Instagram.
+        return False
+    if not name and not parsed:
+        return False
+    clear(chat)
+    tg._waiting.pop(chat, None)
+    tg._pending.pop(chat, None)
+    if parsed:
+        draft(chat, *parsed)
+    else:
+        start_partner(chat, name)
+    return True
 
 
 def answer(chat,text):
@@ -463,7 +486,7 @@ def answer(chat,text):
         return draft(chat,*parsed)
     if mode=="new":
         if name:=parse_handle(text,"tg",True):
-            return ask(chat,"ig",f"<b>2 из 3 · Instagram</b>\nTelegram · @{name}\n\nПришли ссылку на профиль.",name=name)
+            return start_partner(chat, name)
         return send(chat,"Пришли @username или ссылку t.me/username.",[back()])
     if mode=="ig":
         if ig:=parse_handle(text,"ig",True):
@@ -525,7 +548,7 @@ def click(chat,data,mid):
         return ask(chat,"new","<b>1 из 3 · Telegram</b>\nПришли @username или ссылку t.me.\n\n"
                    "<i>Быстрый ввод двух полей</i>\n<code>@username instagram.com/profile</code>",mid)
     if action=="search":
-        return ask(chat,"search","<b>Поиск</b>\nПришли ник, его часть или ссылку на профиль.",mid)
+        return ask(chat,"search","<b>Поиск</b>\nПришли часть ника без @ или ссылку на Instagram.",mid)
     if action=="list" and len(parts)==3 and re.fullmatch(r"\d{1,8}",parts[2]):
         return listing(chat,parts[1],int(parts[2]),mid)
     if len(parts)<2 or any(not re.fullmatch(r"[0-9]{1,16}",v) for v in parts[1:]):
@@ -578,7 +601,9 @@ def click(chat,data,mid):
                     [[button("Telegram","tg:"+k),button("Instagram","instagram:"+k)],
                      [button("Удалить контакт","remove:"+k)],cancel],mid)
     if action in ("tg","instagram"):
-        return ask(chat,action,"Пришли новый "+("ник Telegram." if action=="tg" else "профиль Instagram."),
+        prompt = ("Пришли новый ник Telegram без @." if action=="tg" else
+                  "Пришли ссылку на профиль Instagram или ник без @.")
+        return ask(chat,action,prompt+"\n<i>Отдельный @ник начнёт добавление партнёра.</i>",
                    mid,id=cid,rev=r["rev"])
     if action=="remove":
         return send(chat,links(r)+"\n\n<b>Удалить контакт и задачу?</b>",
@@ -623,10 +648,10 @@ def command(chat, cmd, arg):
         return home(chat)
     if not arg:
         title = "Выбрать напоминание" if cmd=="remind" else STAGES[STATUS_COMMANDS.index(cmd)]
-        return ask(chat,"shortcut",f"<b>{title}</b>\nПришли @ник Telegram или ссылку t.me.",cmd=cmd)
+        return ask(chat,"shortcut",f"<b>{title}</b>\nПришли ник без @ или команду целиком\n"
+                   f"<code>/{cmd} @username</code>",cmd=cmd)
     name = parse_handle(arg,"tg",True)
-    with database() as c:
-        r = c.execute("SELECT * FROM crm_contacts WHERE owner=? AND tg=?", (tg.workspace(chat),name)).fetchone()
+    r = by_username(chat, name)
     if not r:
         return ask(chat,"shortcut","<b>Контакт не найден</b>\nПроверь ник Telegram или добавь через /new.",cmd=cmd)
     clear(chat)
