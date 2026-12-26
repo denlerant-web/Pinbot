@@ -112,6 +112,8 @@ $('account').onchange=$('sort').onchange=()=>{limit=10;render();};
 document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{days=+b.dataset.days;limit=10;render();});
 app?.ready();
 app?.expand();
+// Keep list gestures inside the Mini App. The Telegram title bar can still close it.
+if(app?.isVersionAtLeast?.('7.7'))app.disableVerticalSwipes?.();
 if(app?.isVersionAtLeast?.('6.9')){
   app.setHeaderColor?.('#EBECEF');
   app.setBackgroundColor?.('#EBECEF');
@@ -618,6 +620,9 @@ app?.BackButton?.onClick(()=>{
 async function switchTab(name,refresh=false){
   if(editing||($('reload').disabled && tab))return;
   const changed=tab!==name;
+  const content=$('content');
+  const previousTop=changed?0:content.scrollTop;
+  const agendaTop=changed?0:content.querySelector('.diary')?.scrollTop||0;
   tab=name;document.body.dataset.page=name;
   syncBack();
   const isFeed=trendIds.includes(name);
@@ -626,8 +631,12 @@ async function switchTab(name,refresh=false){
   $('trendTabs').hidden=!isFeed||!app?.initData;
   for(const b of $('trendTabs').children)b.setAttribute('aria-pressed',String(b.dataset.tab===name));
   for(const key of ['prefs','feed','report','partners','overview'])$(key).hidden=true;
-  window.scrollTo(0,0);
-  if(name==='analytics')return load();
+  content.scrollTop=0;
+  if(name==='analytics'){
+    await load();
+    content.scrollTop=previousTop;
+    return;
+  }
   $('reload').disabled=true;
   $('notice').hidden=false;
   $('notice').textContent='Загружаем…';
@@ -640,6 +649,8 @@ async function switchTab(name,refresh=false){
         book=await readPrivate('partners');loadedAt=Date.now();drawPeople();$('partners').hidden=false;
       }
       $('notice').hidden=true;
+      content.scrollTop=previousTop;
+      if(name==='home')content.querySelector('.diary').scrollTop=agendaTop;
     }catch(e){
       $('notice').textContent=e.message==='auth'?authText:'Не удалось загрузить. Нажмите ↻ для повтора.';
     }finally{$('reload').disabled=false;}
@@ -656,6 +667,7 @@ async function switchTab(name,refresh=false){
     if(name==='settings'){prefs();$('prefs').hidden=false;}
     else{redraw();$('feed').hidden=false;}
     $('notice').hidden=true;
+    content.scrollTop=previousTop;
   }catch(e){
     $('notice').textContent=e.message==='auth'?authText:'Ошибка загрузки. Нажмите ↻ для повтора.';
   }finally{$('reload').disabled=false;}
