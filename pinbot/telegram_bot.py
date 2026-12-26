@@ -4,6 +4,7 @@ The primary login uses the claim code. One additional Telegram ID can manage the
 """
 import datetime as dt
 import hmac
+from html import escape
 import secrets
 from zoneinfo import ZoneInfo
 import json
@@ -61,7 +62,7 @@ def _screen(chat, message_id, text, rows, **extra):
     if message_id and len(text) < 3900:
         try:
             return _call("editMessageText", chat_id=chat, message_id=message_id, text=text,
-                         reply_markup={"inline_keyboard": rows}, **extra)
+                         disable_web_page_preview=True, reply_markup={"inline_keyboard": rows}, **extra)
         except RuntimeError as exc:
             if "message is not modified" in str(exc):
                 return
@@ -84,11 +85,16 @@ def _home(chat, message_id=None):
         pins = c.execute("SELECT COUNT(*) FROM posts WHERE status='posted' AND created_at>=?",
                          (midnight.timestamp(),)).fetchone()[0]
     clips = trends.summary()["unique_clips"]
-    _screen(chat, message_id, f"<b>Джарвис</b>  ·  {midnight:%d.%m}\n\n"
-         f"📌 <b>Pinterest</b>   ·   Пинов сегодня  {pins}\n"
-         f"👥 <b>Партнёры</b>   ·   {people}   ·   Задач  {due}\n"
-         f"🔥 <b>Тренды</b>   ·   Видео  {clips}\n\n"
-         "<i>Быстрые команды доступны через /</i>", _main_rows(), parse_mode="HTML")
+    _screen(chat, message_id,
+            f"<b>Джарвис</b>   •   <i>{midnight:%d.%m}</i>\n\n"
+            f"📌  <b>Pinterest</b>\nПинов сегодня  •  {pins}\n\n"
+            f"👥  <b>Партнёры</b>\nКонтактов  •  {people}     Задач на сегодня  •  {due}\n\n"
+            f"🔥  <b>Тренды</b>\nВидео в подборке  •  {clips}\n\n"
+            "<i>Все команды — /help</i>", _main_rows(), parse_mode="HTML")
+
+
+def _pin_back():
+    return [{"text": B_PIN, "callback_data":"ui:pinterest"}, main_button()]
 
 
 def _pin_rows():
@@ -105,8 +111,13 @@ def _trend_menu(chat, message_id=None):
             [mini_button("Новые", "fresh"), mini_button("Избранное", "saved")],
             [mini_button("Каналы и уведомления", "settings")],
             [{"text": "Каналы в боте", "callback_data": "ui:videos"}], [main_button()]]
-    _screen(chat, message_id, "<b>🔥 Тренды</b>\n\nСравнивай просмотры и рост роликов, сохраняй идеи "
-         "и управляй источниками.", keys, parse_mode="HTML")
+    from . import trends
+    info = trends.summary()
+    text = ["<b>🔥 Тренды</b>", "",
+            f'Уникальных видео  •  <b>{info["unique_clips"]}</b>',
+            f'Каналов с видео  •  <b>{info["sources"]}</b>',"",
+            "<i>В топе — ролики, которые набирают больше просмотров, чем обычно на канале.</i>"]
+    _screen(chat, message_id, "\n".join(text), keys, parse_mode="HTML")
 
 
 def _inline(*rows):
@@ -168,7 +179,7 @@ def send(text: str, chat: str | None = None, **extra) -> None:
         while text:
             part = text[:3900]
             cut = part.rfind("\n") if len(text) > 3900 else -1
-            if cut > 1600:
+            if cut > 1600 or (extra.get("parse_mode") == "HTML" and cut > 0):
                 part = part[:cut]
             text = text[len(part):].lstrip("\n")
             _call("sendMessage", chat_id=chat, text=part, disable_web_page_preview=True,
@@ -210,7 +221,7 @@ def _overview(details=False):
     tz = _zone()
     now = dt.datetime.now(tz)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    lines = ["📌 Pinterest  ·  " + now.strftime("%d.%m"), _mode()]
+    lines = [f"<b>📌 Pinterest</b>  •  <i>{now:%d.%m}</i>", _mode()]
     accounts = _accounts()
     if not accounts:
         lines.append("\nДобавьте профиль в разделе «Настройки».")
@@ -226,9 +237,11 @@ def _overview(details=False):
             last = c.execute("SELECT MAX(created_at) FROM posts WHERE account_id=? AND status='posted'",
                              (name,)).fetchone()[0]
             cap = daily_limit(a) + night_count(a)
-            lines += ["", f"👤 {name}", f"Сегодня  {done} из {cap}  ·  Ошибки  {errs}"]
+            lines += ["", f"<b>{escape(name)}</b>", f"Сегодня  •  <b>{done} из {cap}</b>"]
+            if errs:
+                lines.append(f"Ошибок  •  {errs}")
             if last:
-                lines.append("Последний пин  " + dt.datetime.fromtimestamp(last, tz).strftime("%d.%m в %H:%M"))
+                lines.append("<i>Последний пин  " + dt.datetime.fromtimestamp(last, tz).strftime("%d.%m в %H:%M") + "</i>")
             until = float(db.get_state("cooldown:" + name) or 0)
             if until > now.timestamp():
                 lines.append("Пауза аккаунта до " + dt.datetime.fromtimestamp(until, tz).strftime("%d.%m %H:%M"))
@@ -243,23 +256,23 @@ def _overview(details=False):
                 lines.append(f"Фото в запасе  {left}  ·  Репины  {saved or 0}")
                 if failed:
                     lines.append(f"Ошибки репинов  {failed}")
-    lines += ["", f"Время  ·  {tz.key}"]
+    lines += ["", f"<i>Часовой пояс  •  {escape(tz.key)}</i>"]
     return "\n".join(lines)
 
 
 def _schedule():
     from .pipeline import daily_limit, night_count
-    lines = [f"🗓 Расписание  ·  {_zone().key}", _mode()]
+    lines = [f"<b>Расписание</b>  •  <i>{escape(_zone().key)}</i>", _mode()]
     for a in _accounts():
-        lines.extend(["", a["id"]])
+        lines.extend(["", "<b>"+escape(a["id"])+"</b>"])
         window = a.get("window")
         if not window:
             lines.append("Время не задано")
             continue
-        lines.append(" – ".join(window) + f"  ·  до {daily_limit(a)}")
+        lines.append(escape(" – ".join(window)) + f"  •  до {daily_limit(a)} днём")
         if night_count(a):
             hours = a["night"].get("window", ["00:00","08:00"])
-            lines.append(" – ".join(hours) + f"  ·  до {night_count(a)} ночью")
+            lines.append(escape(" – ".join(hours)) + f"  •  до {night_count(a)} ночью")
     return "\n".join(lines)
 
 
@@ -269,23 +282,24 @@ def stats_text() -> str:
     week = stats.summarize(stats.rows(7))
     if week["pins"]:
         f = stats.fmt
-        lines += ["", "📊 Пины за последние 7 дней",
-                  f"Показы  {f(week['impressions'])}  ·  Сохранения  {f(week['saves'])}",
-                  f"Клики по пинам  {f(week['clicks'])}",
-                  f"Переходы по ссылке  {f(week['outbound'])}  ·  CTR {f(week['ctr'], '%')}",
-                  f"Есть данные о показах для {week['measured']} из {week['pins']} пинов.",
-                  "Суммы накопительные. Прочерк означает, что данных нет."]
+        lines += ["", "<b>За последние 7 дней</b>",
+                  f"Показы  •  <b>{f(week['impressions'])}</b>",
+                  f"Сохранения  •  <b>{f(week['saves'])}</b>",
+                  f"Клики по пинам  •  <b>{f(week['clicks'])}</b>",
+                  f"Переходы  •  <b>{f(week['outbound'])}</b>  ·  CTR {f(week['ctr'], '%')}",
+                  f"<i>Показы известны для {week['measured']} из {week['pins']} пинов.</i>",
+                  "<i>Суммы накопительные. Прочерк означает, что данных нет.</i>"]
     if db.get_state("stats_error"):
         lines.append("⚠️ Часть статистики не обновилась.")
     ab = stats.by("variant", 7)
     if len(ab) > 1:
         from .overlay import HOOKS
         names = {"prompt": "Промпт на фото", "hook": "«Нейрофото»", **{k: f"«{v[1]}»" for k, v in HOOKS.items()}}
-        lines += ["", "A/B-тест:"] + [f"  {names.get(v['name'], v['name'])}: {v['pins']} пинов, "
+        lines += ["", "<b>A/B-тест</b>"] + [f"  {escape(str(names.get(v['name'], v['name'])))}  •  {v['pins']} пинов, "
                                        f"показы {stats.fmt(v['impressions'])}, клики {stats.fmt(v['clicks'])}, CTR {stats.fmt(v['ctr'], '%')}" for v in ab]
     fm = stats.by("format", 7)
     if len(fm) > 1:
-        lines += ["", "Формат:"] + [f"  {v['name']}: {v['pins']} пинов, показы {stats.fmt(v['impressions'])}, клики {stats.fmt(v['clicks'])}, CTR {stats.fmt(v['ctr'], '%')}"
+        lines += ["", "<b>Форматы</b>"] + [f"  {escape(str(v['name']))}  •  {v['pins']} пинов, показы {stats.fmt(v['impressions'])}, клики {stats.fmt(v['clicks'])}, CTR {stats.fmt(v['ctr'], '%')}"
                                     for v in fm]
     upd = db.get_state("stats_updated")
     if upd:
@@ -293,7 +307,7 @@ def stats_text() -> str:
             when = dt.datetime.fromtimestamp(float(upd), _zone()).strftime("%d.%m в %H:%M")
         except (ValueError, OverflowError, OSError):
             when = "время неизвестно"
-        lines += ["", "Данные Pinterest обновлены  ·  " + when]
+        lines += ["", "<i>Обновлено  •  " + when + "</i>"]
     return "\n".join(lines)
 
 
@@ -388,11 +402,13 @@ def _video_menu(chat: str) -> None:
     chs = videos.channels()
     group = db.get_state("video_group_title") if db.get_state("video_group") else ""
     _waiting[chat] = "videos"
-    send(("Слежу за каналами:\n" + "\n".join(f"• @{c}" for c in chs) if chs else "Каналов пока нет.")
-         + (f"\n\nНовые видео отправляю в группу «{group}»." if group else
-            "\n\nГруппа не подключена: добавьте меня в вашу группу, и я буду присылать туда все новые видео.")
-         + "\n\nПришлите ссылки на каналы (можно несколько, каждую с новой строки). Чтобы убрать канал, "
-           "напишите его с минусом: -имя_канала", chat)
+    lines = [f"<b>Источники видео • {len(chs)}</b>", ""]
+    lines += ["@"+escape(ch) for ch in chs] or ["<i>Каналы пока не добавлены.</i>"]
+    lines += ["", f"Получатель  •  <b>{escape(group)}</b>" if group else
+              "<i>Добавь бота в группу для получения видео.</i>", "",
+              "Добавить  •  <code>@channel</code>", "Убрать  •  <code>-channel</code>",
+              "<i>Каждый канал с новой строки. При добавлении бот отправит в группу до двух последних видео.</i>"]
+    send("\n".join(lines),chat,parse_mode="HTML")
 
 
 def _video_edit(text: str, chat: str) -> None:
@@ -500,8 +516,11 @@ def _settings(chat: str, message_id=None) -> None:
     markup = _inline([(B_LIMIT, "ui:limit"), (B_ADD, "ui:add")],
                      [switch], [(B_PIN, "ui:pinterest"), (B_MAIN, "ui:home")])
     markup["inline_keyboard"].insert(0, [_dashboard_button()])
-    _screen(chat, message_id, "⚙️ Pinterest · Настройки\n\nЛимит задаётся для каждого аккаунта отдельно. "
-         "A/B-тест меняет оформление пинов для всех аккаунтов.", markup["inline_keyboard"])
+    _screen(chat, message_id, "<b>Pinterest • Настройки</b>\n\n"
+            "<b>Лимиты</b>  •  отдельно для каждого профиля\n"
+            "<b>A/B-тест</b>  •  для всех профилей\n\n"
+            "<i>Каналы и уведомления находятся в разделе «Тренды».</i>",
+            markup["inline_keyboard"], parse_mode="HTML")
 
 
 def _video_prompt(vid, msg, chat):
@@ -624,7 +643,7 @@ def _command(chat, text, message_id=None):
     if text in (B_HOME, B_MAIN, "/home", "/start", "/menu", B_CANCEL, "/cancel", "Главное меню"):
         _home(chat, message_id)
     elif text in (B_PIN, "Pinterest", "/pinterest"):
-        _screen(chat, message_id, _overview(), _pin_rows())
+        _screen(chat, message_id, _overview(), _pin_rows(),parse_mode="HTML")
     elif text in (B_APP, "Миниапп", "/app"):
         if not dashboard_url().startswith("https://"):
             return send("Адрес миниаппа пока не настроен.", chat)
@@ -633,47 +652,41 @@ def _command(chat, text, message_id=None):
     elif text in (B_PARTNERS, "Партнёры", "Партнеры", "/partners", crm.MENU, "/crm"):
         crm.home(chat)
     elif text in (B_STATS, "/stats"):
-        _screen(chat, message_id, stats_text(), [[_dashboard_button()], [{"text": B_PIN, "callback_data":"ui:pinterest"}, main_button()]])
+        _screen(chat, message_id, stats_text(), [[_dashboard_button()], _pin_back()],parse_mode="HTML")
     elif text in (B_POSTS, "/posts"):
         with db.conn() as c:
             pins = c.execute("SELECT title, account_id, created_at, pin_id FROM posts "
                              "WHERE status='posted' ORDER BY created_at DESC LIMIT 5").fetchall()
         tz = _zone()
-        lines = ["📌 Последние пины"]
-        buttons = []
-        for i, pin in enumerate(pins, 1):
-            stamp = dt.datetime.fromtimestamp(pin["created_at"], tz).strftime("%d.%m %H:%M")
-            title = " ".join((pin["title"] or "Без названия").split())[:100]
-            lines.extend(["", f"{i}. {title}", f"{pin['account_id']}  ·  {stamp}"])
+        lines = ["<b>Последние пины</b>"]
+        for pin in pins:
+            stamp = dt.datetime.fromtimestamp(pin["created_at"], tz).strftime("%d.%m в %H:%M")
+            title = escape(" ".join((pin["title"] or "Без названия").split())[:100])
             if str(pin["pin_id"]).isdigit():
-                buttons.append({"text":str(i), "url":f"https://www.pinterest.com/pin/{pin['pin_id']}/"})
+                title = f'<a href="https://www.pinterest.com/pin/{pin["pin_id"]}/">{title}</a>'
+            lines.extend(["", title, f'<i>{escape(pin["account_id"])} • {stamp}</i>'])
         if not pins:
-            lines.append("Здесь появятся опубликованные пины.")
-        markup = {"inline_keyboard": ([buttons] if buttons else []) + [[{"text": B_PIN, "callback_data":"ui:pinterest"}, main_button()]]}
-        _screen(chat, message_id, "\n".join(lines), markup["inline_keyboard"])
+            lines.append("\n<i>Здесь появятся опубликованные пины.</i>")
+        _screen(chat, message_id, "\n".join(lines), [_pin_back()],parse_mode="HTML")
     elif text in (B_PLAN, "/schedule"):
-        _screen(chat, message_id, _schedule(), _pin_rows())
+        _screen(chat, message_id, _schedule(), _pin_rows(),parse_mode="HTML")
     elif text in (B_SETTINGS, "/settings"):
         _settings(chat, message_id)
     elif text in (B_HELP, "/help"):
-        send("💬 Как пользоваться ботом\n\n"
-             "/crm — контакты     /summary — сводка\n"
-             "/new — заполнить по шагам или сразу сохранить со статусом «Написал»\n"
-             "/new @username instagram.com/profile\n"
-             "/find — поиск     /tasks — задачи\n"
-             "/remind @username — выбрать действие и время\n\n"
-             "Сменить статус по нику Telegram\n"
-             "/wrote @username — написал, напомнить завтра\n"
-             "/talk @username — переговоры\n"
-             "/deal @username — сотрудничество, проверить через день\n"
-             "/reject @username — отказ\n\n"
-             "/menu — главное меню    /app — миниапп\n"
-             "/pinterest — обзор    /trends — тренды и каналы\n"
-             "Статистика — результаты пинов за неделю.\n"
-             "Расписание — дневные и ночные окна.\n"
-             "Настройки — аккаунты, лимиты, тесты и дашборд.\n\n"
-             "Пришлите видео до 20 МБ и подтвердите отправку.\n"
-             "/cancel — отменить ввод и вернуться в обзор.", chat)
+        _screen(chat, message_id,
+                "<b>Быстрые команды</b>\n/menu  Главное меню     /app  Миниапп\n\n"
+                "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
+                "/summary  Сводка     /tasks  Задачи\n/remind  Назначить напоминание\n\n"
+                "<b>Добавить контакт</b>\n/new  Заполнить по шагам\n"
+                "<code>/new @username instagram.com/profile</code>\n"
+                "<i>В одну строку — сразу со статусом «Написал».</i>\n\n"
+                "<b>Сменить статус</b>  •  <i>добавь @ник</i>\n"
+                "/wrote  Написал\n/talk  Переговоры\n/deal  Сотрудничество\n/reject  Отказ\n\n"
+                "<b>Pinterest</b>\n/pinterest  Обзор     /stats  Статистика\n"
+                "/schedule  Расписание     /settings  Настройки\n"
+                "<i>Для публикации пришли видео до 20 МБ и подтверди отправку.</i>\n\n"
+                "<b>Тренды</b>\n/trends  Подборки     /videos  Каналы\n\n"
+                "/cancel  Отменить ввод", [[main_button()]], parse_mode="HTML")
     elif text in (B_PAUSE, "/pause", B_RESUME, "/resume"):
         pause = text in (B_PAUSE, "/pause")
         db.set_state("paused", "1" if pause else "0")
@@ -693,14 +706,15 @@ def _command(chat, text, message_id=None):
         if not accs:
             return send("Сначала подключите аккаунт.", chat)
         _waiting[chat] = "limit"
-        rows = [f"{a['id']}  ·  {daily_limit(a)}" for a in accs]
+        rows = [f"{escape(a['id'])}  •  <b>{daily_limit(a)}</b>" for a in accs]
         example = "20" if len(accs) == 1 else accs[0]["id"] + " 20"
-        send("Дневные лимиты\n" + "\n".join(rows) + "\n\nВведите " +
-             ("число" if len(accs) == 1 else "аккаунт и число") +
-             f" от 0 до 200.\nНапример, {example}.\nНочное расписание задаётся отдельно.", chat)
+        send("<b>Пины в день</b>\n\n" + "\n".join(rows) +
+             "\n\nПришли лимит от 0 до 200\n" + f"<code>{escape(example)}</code>\n"
+             "<i>Ночное расписание задаётся отдельно.</i>", chat, parse_mode="HTML")
     elif text in (B_ADD, "/add"):
         _waiting[chat] = "add"
-        send("Новый профиль\n\nПридумайте имя из 3–30 латинских букв, цифр или знаков _. Например, studio_2.", chat)
+        send("<b>Новый профиль Pinterest</b>\n\nПридумай имя длиной от 3 до 30 символов.\n"
+             "<i>Латинские буквы, цифры и знак _</i>\n\nПример  •  <code>studio_2</code>", chat, parse_mode="HTML")
     elif text in (B_VIDEO, "/videos"):
         _video_menu(chat)
     else:
@@ -741,6 +755,8 @@ def handle(update: dict) -> None:
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
         return _video_prompt(vid, msg, chat)
+    if text.startswith("/") and crm.handle_link(chat,text):
+        return
     if text.startswith("/start "):
         text = "/start"
     if text.startswith("/") or text in (B_PIN, B_PARTNERS, B_TRENDS, B_APP, B_MAIN, B_HOME, B_CANCEL, B_STATS, B_POSTS, B_PLAN, B_HELP, B_SETTINGS,

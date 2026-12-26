@@ -95,7 +95,7 @@ def build() -> BackgroundScheduler:
               next_run_time=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=3))
     def _daily_report() -> None:
         from . import telegram_bot as tg
-        tg.send("🌙 Итоги дня\n\n" + tg.stats_text())
+        tg.send("<b>Итоги дня</b>\n\n" + tg.stats_text(), parse_mode="HTML")
 
     def _videos() -> None:
         from . import videos

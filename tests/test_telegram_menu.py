@@ -152,7 +152,8 @@ def test_recent_only_posted_and_numeric_links(bot):
     say(tg.B_POSTS)
     reply = bot[-1][1]
     assert "title 1" not in reply["text"]
-    assert reply["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("/12/")
+    assert 'href="https://www.pinterest.com/pin/12/"' in reply["text"]
+    assert reply["parse_mode"] == "HTML"
 
 
 def test_video_channels_distinct(bot):
@@ -176,4 +177,19 @@ def test_section_navigation_edits_one_message(bot,monkeypatch):
         assert method=="editMessageText" and body["message_id"]==37
         assert target in str(body["reply_markup"])
     assert db.get_state("paused") is None
+
+
+
+def test_render_html_without_dynamic_tags(bot,monkeypatch):
+    monkeypatch.setattr(tg,"_accounts",lambda:[{"id":"a&b","window":["09:00","21:00"]}])
+    for cmd in ("/pinterest","/stats","/schedule"):
+        say(cmd)
+        assert bot[-1][1]["parse_mode"]=="HTML"
+        assert "a&amp;b" in bot[-1][1]["text"]
+    with db.conn() as c:
+        c.execute("INSERT INTO posts(account_id,status,pin_id,title,created_at) VALUES('a&b','posted','123','<b> & title',150)")
+    say("/posts")
+    body=bot[-1][1]["text"]
+    assert "&lt;b&gt; &amp; title" in body and "a&amp;b" in body
+    assert "href=" in body and "123/" in body
 
