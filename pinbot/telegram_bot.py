@@ -821,7 +821,7 @@ def _loop() -> None:
         _register_app(SECONDARY_ID)
     while True:
         try:
-            updates = _call("getUpdates", offset=offset, timeout=50,
+            updates = _call("getUpdates", offset=offset, timeout=support.poll_timeout(),
                             allowed_updates=["message", "callback_query", "my_chat_member", *support.UPDATES])
             db.set_state("tg_error", "")
             for u in updates:
@@ -837,6 +837,9 @@ def _loop() -> None:
                 else:
                     if db.get_state("tg_handler_error"):
                         db.set_state("tg_handler_error", "")
+            # Drain incoming messages and operator replies before firing a timer.
+            if not updates:
+                support.dispatch_due()
         except Exception as e:
             log.warning("telegram polling: %s", type(e).__name__)
             db.set_state("tg_error", type(e).__name__)
