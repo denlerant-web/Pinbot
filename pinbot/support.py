@@ -1,17 +1,17 @@
 """Private Telegram Business inbox. An operator only sees their own connected chats."""
 from contextlib import closing, contextmanager
 from html import escape
+import math
 import re
 import secrets
 import time
 
-from . import db
+from . import db, renewal
 
 UPDATES = ("business_connection", "business_message", "edited_business_message",
            "deleted_business_messages")
 DAY = 86400
-ACK = ("Здравствуйте! Я Джарвис, помощник Soul support. Сообщение получено. "
-       "Если вы ещё не описали вопрос, напишите, пожалуйста, с чем нужна помощь.")
+DELAY = 300
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS support_links (
     uid TEXT PRIMARY KEY, workspace TEXT NOT NULL, conn TEXT UNIQUE NOT NULL,
@@ -68,6 +68,11 @@ def database():
     with closing(db.conn()) as c:
         c.executescript(SCHEMA)
         with c:
+            if "deadline" not in {r[1] for r in c.execute("PRAGMA table_info(support_chats)")}:
+                c.execute("BEGIN IMMEDIATE")
+                if "deadline" not in {r[1] for r in c.execute("PRAGMA table_info(support_chats)")}:
+                    c.execute("ALTER TABLE support_chats ADD COLUMN deadline REAL NOT NULL DEFAULT 0")
+                c.commit()
             yield c
 
 
@@ -92,15 +97,43 @@ def configure(me):
             ready = False
     db.set_state(key, 1)
     db.set_state("support_capable", int(ready))
+    # One approved rollout for the existing Jarvis connection. Never opt in
+    # a new connection, a paused account or a second workspace on restart.
+    owner = tg.owner()
+    if not owner or db.get_state("tg_shared_workspace") != owner:
+        return
+    with database() as c:
+        c.execute("BEGIN IMMEDIATE")
+        once = c.execute("INSERT OR IGNORE INTO state VALUES(?,?)",
+                         ("soul_renewal_rollout_v1", "done"))
+        if not once.rowcount:
+            return
+        links = c.execute("SELECT * FROM support_links WHERE enabled=1 AND workspace=?", (owner,)).fetchall()
+        if (ready and len(links) == 1 and links[0]["reply"] and links[0]["mode"] != "off"
+                and scope(links[0]["uid"]) == owner):
+            _mode(c, links[0], "renewal")
+
+
+def _mode(c, link, mode):
+    if not c.execute("UPDATE support_links SET mode=?,revision=? WHERE uid=? AND revision=?",
+                     (mode, _token(), link["uid"], link["revision"])).rowcount:
+        return
+    c.execute("UPDATE support_chats SET deadline=0 WHERE conn=?", (link["conn"],))
+    if mode == "renewal":
+        c.execute("INSERT OR REPLACE INTO state VALUES(?,?)",
+                  ("renewal_start:" + link["uid"], str(int(time.time()))))
+    if mode == "off":
+        c.execute("DELETE FROM support_chats WHERE conn=?", (link["conn"],))
 
 
 def diagnostics():
     from . import telegram_bot as tg
     with database() as c:
-        row = c.execute("SELECT COUNT(*),SUM(reply) FROM support_links WHERE workspace=? AND enabled=1",
+        row = c.execute("SELECT COUNT(*),SUM(reply),SUM(mode='renewal' AND reply=1) FROM support_links WHERE workspace=? AND enabled=1",
                         (tg.owner(),)).fetchone()
     return dict(ready=db.get_state("support_capable") == "1", connected=row[0],
-                reply_enabled=row[1] or 0, error=db.get_state("support_error") or None)
+                reply_enabled=row[1] or 0, renewal_enabled=row[2] or 0, delay_seconds=DELAY,
+                error=db.get_state("support_error") or None)
 
 
 def _token():
@@ -135,6 +168,8 @@ def _connection(info, notify=True):
     if not reply and mode != "off":
         mode = "draft"
     with database() as c:
+        if same and not reply:
+            c.execute("UPDATE support_chats SET deadline=0 WHERE conn=?", (old["conn"],))
         if old and (not same or not enabled):
             c.execute("DELETE FROM support_chats WHERE conn=?", (old["conn"],))
         c.execute("INSERT OR REPLACE INTO support_links VALUES(?,?,?,?,?,?,?,?)",
@@ -198,61 +233,97 @@ def _get(link, ticket):
 
 
 def _forget(c, conn, peer):
-    c.execute("""UPDATE support_chats SET state='closed',draft='',excerpt='',title='',ticket=?
+    c.execute("""UPDATE support_chats SET state='closed',deadline=0,draft='',excerpt='',title='',ticket=?
                  WHERE conn=? AND peer=?""", (_token(), conn, peer))
 
 
-def _send(link, row, automatic=False, rule=None):
-    """Claim the exact incoming revision before sending. Never retry an ambiguous send."""
+def _recent_hit(c, uid, peer, now):
+    return c.execute("""SELECT 1 FROM support_hits WHERE conn=? AND peer=?
+                        AND rule='renewal' AND stamp>?""", ("uid:"+uid, peer, now-DAY)).fetchone()
+
+
+def _send(link, row, automatic=False):
+    """Claim the exact incoming revision. No automatic retry on an uncertain delivery."""
     from . import telegram_bot as tg
     conn, peer = link["conn"], row["peer"]
     if not link["enabled"] or not link["reply"] or link["mode"] == "off":
         return "Нет разрешения на ответ. Проверь подключение через /support."
-    now = int(time.time())
+    now = time.time()
     if now - row["stamp"] >= DAY:
         return "Окно ответа истекло. Дождись нового сообщения."
+    text = renewal.match(row["excerpt"]) if automatic else row["draft"]
+    extra = {}
+    if automatic and (link["mode"] != "renewal" or not text):
+        return "Нужен ответ оператора."
+    if text in (renewal.STANDARD, renewal.BILLING):
+        extra["reply_markup"] = {"inline_keyboard":[[{"text":renewal.BUTTON, "url":renewal.URL}]]}
     with database() as c:
         c.execute("BEGIN IMMEDIATE")
         current = c.execute("""SELECT 1 FROM support_links WHERE conn=? AND revision=?
             AND enabled=1 AND reply=1 AND mode!='off'""", (conn, link["revision"])).fetchone()
         if not current:
             return "Подключение изменилось. Открой /support."
-        if rule:
-            hit = c.execute("SELECT stamp FROM support_hits WHERE conn=? AND peer=? AND rule=?",
-                            (conn, peer, rule["rule"])).fetchone()
-            if hit and hit["stamp"] > now - DAY:
-                return "Этот ответ уже отправлялся за сутки. Проверь диалог."
-            claimed = c.execute("""UPDATE support_chats SET state='sending'
-                                   WHERE conn=? AND ticket=? AND state='open' AND manual=0""",
-                                (conn, row["ticket"]))
+        if automatic:
+            if _recent_hit(c, link["uid"], peer, now):
+                return "Ответ уже отправлялся за сутки."
+            claimed = c.execute("""UPDATE support_chats SET state='sending',deadline=0,last_auto=?
+                WHERE conn=? AND ticket=? AND state='open' AND manual=0 AND last_auto<=?
+                AND deadline>0 AND deadline<=? AND deadline>?""",
+                (now, conn, row["ticket"], now-DAY, now, now-DELAY))
             if claimed.rowcount:
-                c.execute("INSERT OR REPLACE INTO support_hits VALUES(?,?,?,?)", (conn, peer, rule["rule"], now))
-        elif automatic:
-            claimed = c.execute("""UPDATE support_chats SET last_auto=?
-                WHERE conn=? AND ticket=? AND state='open' AND manual=0 AND last_auto<?""",
-                (now, conn, row["ticket"], now - DAY))
+                c.execute("INSERT OR REPLACE INTO support_hits VALUES(?,?,'renewal',?)",
+                          ("uid:"+link["uid"], peer, now))
         else:
-            claimed = c.execute("""UPDATE support_chats SET state='sending',manual=1
+            claimed = c.execute("""UPDATE support_chats SET state='sending',manual=1,deadline=0
                 WHERE conn=? AND ticket=? AND state='open'""", (conn, row["ticket"]))
         if claimed.rowcount != 1:
             return "Карточка устарела. Открой /support."
     try:
-        tg._call("sendMessage", business_connection_id=conn, chat_id=peer,
-                 text=rule["answer"] if rule else ACK if automatic else row["draft"],
-                 link_preview_options={"is_disabled": True},
-                 reply_parameters={"message_id": row["mid"], "allow_sending_without_reply": False})
+        tg._call("sendMessage", business_connection_id=conn, chat_id=peer, text=text,
+                 link_preview_options={"is_disabled":True}, **extra,
+                 reply_parameters={"message_id":row["mid"], "allow_sending_without_reply":False})
     except Exception:
-        if not automatic or rule:
-            with database() as c:
-                c.execute("""UPDATE support_chats SET state='open',ticket=?,manual=1
-                          WHERE conn=? AND ticket=? AND state='sending'""",
-                          (row["ticket"] if rule else _token(), conn, row["ticket"]))
-        return "Доставку подтвердить не удалось. Проверь диалог перед повтором и открой /support."
-    if not automatic or rule:
         with database() as c:
-            _forget(c, conn, peer)
+            c.execute("""UPDATE support_chats SET state='open',ticket=?,manual=1
+                      WHERE conn=? AND ticket=? AND state='sending'""",
+                      (row["ticket"] if automatic else _token(), conn, row["ticket"]))
+        return "Доставку подтвердить не удалось. Проверь диалог перед повтором и открой /support."
+    with database() as c:
+        _forget(c, conn, peer)
     return ""
 
+
+def poll_timeout():
+    with database() as c:
+        due = c.execute("SELECT MIN(deadline) FROM support_chats WHERE deadline>0").fetchone()[0]
+    return 50 if due is None else min(50, max(0, math.ceil(due-time.time())))
+
+
+def dispatch_due():
+    """Only after getUpdates returns empty. Re-poll before each additional send."""
+    now = time.time()
+    with database() as c:
+        row = c.execute("""SELECT * FROM support_chats WHERE deadline>0 AND deadline<=?
+                           ORDER BY deadline LIMIT 1""", (now,)).fetchone()
+        if not row:
+            return
+        link = c.execute("SELECT * FROM support_links WHERE conn=?", (row["conn"],)).fetchone()
+    valid = (link and link["enabled"] and link["reply"] and link["mode"] == "renewal"
+             and scope(link["uid"]) == link["workspace"])
+    if renewal.greeting(row["excerpt"]):
+        with database() as c:
+            c.execute("""UPDATE support_chats SET state='closed',deadline=0,title='',excerpt='',draft=''
+                         WHERE ticket=?""", (row["ticket"],))
+        return
+    note = "Нужен твой ответ"
+    if valid and now-row["deadline"] < DELAY and renewal.match(row["excerpt"]):
+        note = _send(link, row, automatic=True)
+        if not note:
+            return
+    with database() as c:
+        c.execute("UPDATE support_chats SET deadline=0,manual=1 WHERE ticket=?", (row["ticket"],))
+    if valid and _get(link, row["ticket"]):
+        _card(link, row["ticket"], note=note)
 
 
 def _normalize(question):
@@ -264,63 +335,75 @@ def _receive(link, msg, edited):
     peer, mid = chat.get("id"), msg.get("message_id")
     uid, conn = link["uid"], link["conn"]
     if (chat.get("type") != "private" or type(peer) is not int or peer <= 0
-            or type(mid) is not int or mid <= 0 or link["mode"] == "off"
-            or msg.get("sender_business_bot") or author.get("is_bot") or str(peer) == uid):
+            or type(mid) is not int or mid <= 0 or link["mode"] == "off" or str(peer) == uid):
         return
-    now = int(time.time())
+    now = time.time()
     stamp = msg.get("date", 0)
-    if not now - DAY < stamp <= now + 30:
-        return
-    outgoing = str(author.get("id")) == uid
-    if not outgoing and author.get("id") != peer:
+    outgoing = str(author.get("id")) == uid or bool(msg.get("sender_business_bot"))
+    if (not outgoing and (author.get("id") != peer or author.get("is_bot"))) or not now-DAY < stamp <= now+30:
         return
     text = (msg.get("text") or msg.get("caption") or "").strip()
-    media = any(k in msg for k in ("photo", "voice", "video", "video_note", "document", "audio"))
-    if not outgoing and not (text or media):
-        return
+    media = not msg.get("text") or any(k in msg for k in (
+        "photo", "voice", "video", "video_note", "document", "audio", "sticker", "contact",
+        "poll", "animation", "forward_origin", "via_bot", "quote", "external_reply"))
     title = _short("@" + author["username"] if author.get("username") else
                    author.get("first_name") or "Клиент", 60)
     ticket = _token()
+    active = link["mode"] == "renewal" and link["reply"]
+    start = int(db.get_state("renewal_start:" + uid) or 0)
+    deadline = 0
     with database() as c:
         c.execute("BEGIN IMMEDIATE")
         old = c.execute("SELECT * FROM support_chats WHERE conn=? AND peer=?", (conn, peer)).fetchone()
+        pending = old and old["deadline"] > 0
+        if edited and pending and mid < old["mid"]:
+            # An earlier part of the batch changed. Never act on the former text.
+            _forget(c, conn, peer)
+            c.execute("UPDATE support_chats SET manual=1 WHERE conn=? AND peer=?", (conn, peer))
+            c.commit()
+            return _changed_notice(uid, title)
         if old and (mid < old["mid"] or (mid == old["mid"] and not edited)):
             return
         if edited and (not old or mid != old["mid"] or old["state"] != "open"):
             return
-        recent = old and old["stamp"] > now - DAY
+        if outgoing and not old and msg.get("sender_business_bot"):
+            return
+        recent = old and old["stamp"] > now-DAY
         manual = bool(outgoing or (recent and old["manual"]))
         last = old["last_auto"] if recent else 0
-        rule = None
         if outgoing:
             title, excerpt, draft = "", "", ""
         else:
-            excerpt = _short(text or "Вложение • посмотри в исходном чате", 600)
-            if text and not media and not msg.get("forward_origin"):
+            combined = (old["excerpt"] + "\n" if pending and not edited else "") + text
+            excerpt = _short(combined or "Вложение • посмотри в исходном чате", 600)
+            rule = None
+            if text and not media:
                 rule = c.execute("""SELECT * FROM support_rules WHERE uid=? AND workspace=? AND question=?""",
                                  (uid, link["workspace"], _normalize(text))).fetchone()
             draft = rule["answer"] if rule else _reply_draft(text, media)
+            if active:
+                blocked = (manual or edited or media or not text or len(combined)>350 or excerpt != combined
+                           or renewal.handoff(combined) or not 0 <= now-stamp < DELAY or stamp < start
+                           or (recent and not pending and old["state"] == "open"))
+                if blocked:
+                    manual = True
+                elif last <= now-DAY and not _recent_hit(c, uid, peer, now):
+                    deadline = now + DELAY
+                    draft = renewal.match(excerpt) or draft
         c.execute("""INSERT OR REPLACE INTO support_chats
-                     (conn,peer,mid,stamp,ticket,title,excerpt,draft,state,last_auto,manual)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                     (conn,peer,mid,stamp,ticket,title,excerpt,draft,state,last_auto,manual,deadline)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (conn, peer, mid, stamp, ticket, title, excerpt, draft,
-                   "closed" if outgoing else "open", last, manual))
-    if outgoing:
-        return
-    note = "Сообщение изменено" if edited else ""
-    if (link["reply"] and not edited and not manual and 0 <= now - stamp < 300
-            and ((link["mode"] == "ack" and last < now - DAY) or (link["mode"] == "faq" and rule))):
-        row = _get(link, ticket)
-        if row:
-            if link["mode"] == "faq":
-                note = _send(link, row, True, rule)
-                if not note:
-                    return _screen(uid, None, "<b>✓ Ответ по базе  •  " + escape(title) + "</b>\n\n"
-                                   + escape(excerpt) + "\n\n" + escape(rule["answer"]),
-                                   [[_button("Поддержка", "menu")]])
-            else:
-                note = _send(link, row, True) or "Получение подтверждено"
-    _card(link, ticket, None, note)
+                   "closed" if outgoing else "open", last, manual, deadline))
+    if not outgoing and not deadline:
+        note = "Сообщение изменено" if edited else "Нужен твой ответ" if active else ""
+        _card(link, ticket, None, note)
+
+
+def _changed_notice(uid, title):
+    _screen(uid, None, "<b>Поддержка  •  " + escape(title) + "</b>\n\n"
+            "Переписка изменилась. Автоответ отменён. Проверь чат в Telegram.",
+            [[_button("Поддержка", "menu")]])
 
 
 def handle(update):
@@ -334,9 +417,15 @@ def handle(update):
     if kind == "deleted_business_messages":
         peer = msg["chat"]["id"]
         with database() as c:
-            row = c.execute("SELECT mid FROM support_chats WHERE conn=? AND peer=?", (conn, peer)).fetchone()
-            if row and row["mid"] in msg["message_ids"]:
+            row = c.execute("SELECT * FROM support_chats WHERE conn=? AND peer=?", (conn, peer)).fetchone()
+            if row and (row["mid"] in msg["message_ids"] or row["deadline"]):
                 _forget(c, conn, peer)
+                if row["deadline"]:
+                    c.execute("UPDATE support_chats SET manual=1 WHERE conn=? AND peer=?", (conn, peer))
+        if row and row["deadline"] and row["mid"] not in msg["message_ids"]:
+            link = _resolve(conn)
+            if link:
+                _changed_notice(link["uid"], row["title"])
         return
     link = _resolve(conn)
     if link:
@@ -358,20 +447,18 @@ def menu(uid, mid=None, page=0):
         if db.get_state("support_capable") != "1":
             lines.append("\nЕсли бот не находится, включи режим секретаря в @BotFather.")
     else:
-        mode = {"ack":"Подтверждать получение", "draft":"Черновики", "off":"Пауза",
-                "faq":"Ответы по базе"}[link["mode"]]
+        mode = {"renewal":"Автоответ через 5 минут", "off":"Пауза"}.get(link["mode"], "Черновики")
         lines.append("Режим  •  <b>" + mode + "</b>")
         if not link["reply"]:
             lines.append("В Telegram не выдано право отвечать клиентам.")
-        if link["mode"] == "ack":
-            lines.extend(["\nПервое входящее за сутки получит ответ", "<i>" + escape(ACK) + "</i>",
-                          "Остальные ответы отправляешь ты."])
-        elif link["mode"] == "faq":
-            lines.append("Отвечаю при точном совпадении с вопросом из базы. Остальное ждет твоего ответа.")
-        elif link["mode"] == "draft":
-            lines.append("Клиент получит ответ только после нажатия «Отправить».")
-        else:
+        if link["mode"] == "renewal":
+            lines.extend(["", "Только отмена подписки, автопродление и простые вопросы о списании.",
+                          "Жду 5 минут с последнего сообщения. Если ты ответишь, отменю отправку.",
+                          "<i>Один автоответ за 24 часа на диалог. Возвраты и спорные вопросы оставлю тебе.</i>"])
+        elif link["mode"] == "off":
             lines.append("Новые обращения не обрабатываются.")
+        else:
+            lines.append("Клиент получит ответ только после нажатия «Отправить».")
         if link["mode"] != "off":
             with database() as c:
                 tickets = c.execute("""SELECT ticket,title FROM support_chats
@@ -396,7 +483,7 @@ def menu(uid, mid=None, page=0):
             rows.append([_button("Настроить автоответ", "preview:"+rev)])
         if link["mode"] != "off":
             rows.append([_button("Пауза", "off:"+rev)])
-    lines.extend(["", "<i>Для ответа храню ID чата, фрагмент последнего обращения и черновик "
+    lines.extend(["", "<i>Для ответа храню ID чата, текст обращения до 600 символов и черновик "
                   "до 24 часов. Файлы не скачиваю. Карточки остаются в твоём чате с ботом.</i>"])
     if uid == tg.owner():
         extra = db.get_state("support_operator:" + uid)
@@ -414,9 +501,13 @@ def _card(link, ticket, mid=None, note=""):
     if not row:
         return menu(uid, mid)
     lines = ["<b>Поддержка  •  " + escape(row["title"]) + "</b>"]
+    if row["deadline"]:
+        lines.append("<i>Идёт ожидание. «Изменить» или «Закрыть без ответа» отменит автоответ.</i>")
     if note:
         lines.append("<i>" + escape(note) + "</i>")
     lines.extend(["", escape(row["excerpt"]), "", "<b>Черновик</b>", escape(row["draft"])])
+    if row["draft"] in (renewal.STANDARD, renewal.BILLING):
+        lines.append('<a href="' + renewal.URL + '">' + renewal.BUTTON + '</a>')
     rows = []
     if link["reply"]:
         rows.append([_button("Отправить", "send:"+ticket), _button("Изменить", "edit:"+ticket)])
@@ -463,19 +554,17 @@ def click(uid, value, mid):
         return menu(uid, mid)
     if action in ("rules", "newrule", "showrule", "delrule"):
         return _rules(link, mid, action, key)
-    if action in ("draft", "off", "ack", "preview", "faq"):
-        if key != link["revision"] or (action in ("ack", "preview", "faq") and not link["reply"]):
+    if action in ("draft", "off", "preview", "renewal"):
+        if key != link["revision"] or (action in ("preview", "renewal") and not link["reply"]):
             return menu(uid, mid)
         if action == "preview":
-            return _screen(uid, mid, "<b>Автоответ</b>\n\n"+escape(ACK)+
-                           "\n\n<i>Не чаще раза в сутки для каждого чата. "
-                           "После твоего ответа автоматика в этом диалоге замолчит.</i>",
-                           [[_button("Включить", "ack:"+key), _button("Назад", "menu")]])
+            return _screen(uid, mid, "<b>Автоответ через 5 минут</b>\n\n"+escape(renewal.BILLING)+
+                           '\n\n<a href="' + renewal.URL + '">' + renewal.BUTTON + '</a>' +
+                           "\n\n<i>При отмене без вопроса о списании отправлю только инструкцию. "
+                           "Сложные вопросы передам тебе. Не чаще раза за 24 часа в каждом чате.</i>",
+                           [[_button("Включить", "renewal:"+key), _button("Назад", "menu")]])
         with database() as c:
-            c.execute("UPDATE support_links SET mode=?,revision=? WHERE uid=? AND revision=?",
-                      (action, _token(), uid, key))
-            if action == "off":
-                c.execute("DELETE FROM support_chats WHERE conn=?", (link["conn"],))
+            _mode(c, link, action)
         return menu(uid, mid)
     row = _get(link, key)
     if not row or link["mode"] == "off":
@@ -484,6 +573,8 @@ def click(uid, value, mid):
     if action == "view":
         return _card(link, key, mid)
     if action == "edit":
+        with database() as c:
+            c.execute("UPDATE support_chats SET manual=1,deadline=0 WHERE ticket=?", (key,))
         result = tg._call("sendMessage", chat_id=uid, text="Напиши новый ответ для "+row["title"]+
                           ". Сначала покажу черновик.", protect_content=True,
                           reply_markup={"force_reply":True, "input_field_placeholder":"Текст ответа"})
@@ -548,8 +639,6 @@ def _rules(link, mid, action, key):
         if action == "delrule":
             c.execute("DELETE FROM support_rules WHERE uid=? AND workspace=? AND rule=?", (*area, key))
         rules = c.execute("SELECT * FROM support_rules WHERE uid=? AND workspace=? ORDER BY question", area).fetchall()
-        if not rules and link["mode"] == "faq":
-            c.execute("UPDATE support_links SET mode='draft',revision=? WHERE uid=?", (_token(), uid))
     for rule in rules:
         if action == "showrule" and key == rule["rule"]:
             return _screen(uid, mid, "<b>"+escape(rule["question"])+"</b>\n\n"+escape(rule["answer"]),
@@ -557,14 +646,10 @@ def _rules(link, mid, action, key):
     rows = [[_button(_short(r["question"], 42), "showrule:"+r["rule"])] for r in rules]
     if len(rules) < 20:
         rows.append([_button("＋ Новый шаблон", "newrule")])
-    if rules and link["reply"] and link["mode"] == "draft":
-        rows.append([_button("Включить ответы по базе", "faq:"+link["revision"])])
     rows.append([_button("‹ Поддержка", "menu")])
-    _screen(uid, mid, "<b>База ответов</b>\n\nОдин шаблон — один точный вопрос. Регистр и знаки "
-            "в конце не важны. В режиме «Ответы по базе» отправлю совпавший ответ не чаще раза "
-            "в сутки в каждом чате. Остальные вопросы передам тебе.\n\n"
-            "<i>Шаблоны сохраняются до удаления. Добавление шаблона переключает автоответы на черновики.</i>",
-            rows)
+    _screen(uid, mid, "<b>База ответов</b>\n\nПри точном совпадении вопроса подставлю ответ "
+            "в черновик. Регистр и знаки в конце не важны.\n\n"
+            "<i>Шаблоны сохраняются до удаления. Автоматически их не отправляю.</i>", rows)
 
 
 def _create_rule(link, content):
@@ -580,7 +665,5 @@ def _create_rule(link, content):
         count = c.execute("SELECT COUNT(*) FROM support_rules WHERE uid=? AND workspace=?", area).fetchone()[0]
         if count < 20:
             c.execute("INSERT OR REPLACE INTO support_rules VALUES(?,?,?,?,?)", (*area, _token(), question, answer))
-            c.execute("""UPDATE support_links SET mode=CASE WHEN mode='off' THEN 'off' ELSE 'draft' END,
-                         revision=? WHERE uid=?""", (_token(),uid))
     _rules(_link(uid), None, "rules", "")
 

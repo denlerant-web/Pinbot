@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from pinbot import db, support as desk, telegram_bot as bot
+from pinbot import db, renewal, support as desk, telegram_bot as bot
 
 
 @pytest.fixture
@@ -159,23 +159,39 @@ def test_edit_flow(api):
     assert business(api)[0]["text"] == "@service <hello>"
 
 
-def test_auto_opt_in_and_takeover(api):
+@pytest.fixture
+def clock(api, monkeypatch):
+    now = [int(time.time())]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    def advance(seconds):
+        now[0] += seconds
+        for _ in range(10):
+            if desk.poll_timeout() != 0:
+                break
+            desk.dispatch_due()
+    return advance
+
+
+def test_auto_opt_in_and_takeover(api, clock):
     connect()
     enable_auto(api)
-    incoming()
-    incoming()
-    incoming(2)
+    incoming(text="Как отписаться?")
+    incoming(text="Как отписаться?")
+    incoming(2, text="Пожалуйста")
     incoming(3, **{"from":{"id":42}})
-    incoming(4)
-    assert len(business(api)) == 1 and business(api)[0]["text"] == desk.ACK
-    incoming(5, who=93, date=int(time.time())-500)
+    incoming(4, text="Как отписаться?")
+    incoming(5, who=93, text="Как отписаться?", date=int(time.time())-500)
+    clock(300)
+    assert not business(api)
+    incoming(6, who=94, text="Как отписаться?")
+    clock(300)
     assert len(business(api)) == 1
-    incoming(6, who=94)
-    assert len(business(api)) == 2
+    incoming(7, who=98, text="Как отписаться?")
     say("/support")
     click(button(api,"Пауза"))
-    incoming(7, who=98)
-    assert len(business(api)) == 2
+    clock(300)
+    assert len(business(api)) == 1
 
 
 def test_rights_and_disconnect(api):
@@ -235,31 +251,36 @@ def test_separate_support_no_workspace_access(api):
 
 
 
-def test_exact_rules(api):
+def test_exact_rules(api, clock):
     connect()
     click(button(api, "База ответов"))
     click(button(api, "＋ Новый шаблон"))
     prompt = {"message_id":len(api),"text":api[-1][1]["text"]}
     say("Где помощь?\nУточните вопрос в этом чате.", reply_to_message=prompt)
-    enable = button(api, "Включить ответы по базе")
+    enable = "helpdesk:faq:" + desk._link("42")["revision"]
     incoming(1, text="Где помощь?")
     assert not business(api)
     click(enable)
+    assert desk._link("42")["mode"] == "draft"
+    enable_auto(api)
     incoming(2, text="Где помощь? Дополнительный вопрос")
     incoming(3, text="Где помощь?", photo=[{}])
     incoming(4, text="Где помощь?", forward_origin={"type":"user"})
     assert not business(api)
     incoming(5, text="ГДЕ  помощь?!")
     incoming(6, text="где помощь")
-    assert len(business(api)) == 1
-    assert business(api)[0]["text"] == "Уточните вопрос в этом чате."
+    assert "Уточните вопрос в этом чате." in api[-1][1]["text"]
     incoming(7, who=111, text="Где помощь?")
-    assert len(business(api)) == 2
+    clock(300)
+    assert not business(api)
+    assert "Уточните вопрос в этом чате." in api[-1][1]["text"]
     say("/support")
     click(button(api, "База ответов"))
     click(button(api, "где помощь"))
     click(button(api, "Удалить"))
-    assert desk._link("42")["mode"] == "draft"
+    assert desk._link("42")["mode"] == "renewal"
+    with desk.database() as c:
+        assert not c.execute("SELECT * FROM support_rules").fetchall()
 
 
 def test_second_owner_inbox(api):
@@ -271,4 +292,223 @@ def test_second_owner_inbox(api):
     assert not business(api)
     click(action,int(bot.SECONDARY_ID))
     assert len(business(api)) == 1
+
+
+
+ME = dict(username="AI_helppbot", id=4, can_connect_to_business=True)
+
+
+def test_rollout_once_existing_only(api, clock):
+    connect()
+    incoming(text="Отмените подписку")
+    desk.configure(ME)
+    assert desk.diagnostics()["renewal_enabled"] == 1
+    assert desk.diagnostics()["delay_seconds"] == 300
+    clock(300)
+    assert not business(api)
+    incoming(who=94, text="Отмените подписку")
+    clock(180)
+    desk.configure(ME)
+    clock(119)
+    assert desk.poll_timeout() == 1 and not business(api)
+    clock(1)
+    assert len(business(api)) == 1
+    say("/support")
+    click(button(api,"Только черновики"))
+    desk.configure(ME)
+    assert desk.diagnostics()["renewal_enabled"] == 0
+
+
+@pytest.mark.parametrize("reason", ["new", "paused", "two", "readonly", "other"])
+def test_no_implicit_consent(api, reason):
+    if reason != "new":
+        connect(reply=reason != "readonly")
+    if reason == "paused":
+        click(button(api,"Пауза"))
+    if reason == "two":
+        connect(int(bot.SECONDARY_ID),"second")
+    desk.configure(ME if reason != "other" else dict(ME,username="anotherbot"))
+    if reason == "new":
+        connect()
+        desk.configure(ME)
+    assert desk.diagnostics()["renewal_enabled"] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "Добрый день! Подскажите, как отключить автопродление?", "отмените подписку",
+    "Как отписаться?", "Как отменить подписку в боте?", "Не хочу больше платить.",
+    "как откючить подпсику?", "Не хочу продлевать подписку", "Отменить ежемесячные списания",
+    "отказаться от подписки", "хочу отключить обновление пакета", "Уберите автоплатёж",
+    "хочу отписатся", "отключите подписку и автопродление отключите", "отмена подписки",
+])
+def test_simple_requests(text):
+    assert renewal.match(text) == renewal.STANDARD
+
+
+@pytest.mark.parametrize("text", [
+    "Почему списали деньги?", "За что списались деньги?", "За что списали 399 рублей?",
+    "Почему у меня сняли деньги с карты?", "Что за списание?", "За что списали 999₽?",
+    "Здравствуйте! Почему списали деньги? Как отключить подписку?",
+    "Как отключить автопродление и зачем сняли деньги?",
+])
+def test_payment_questions(text):
+    assert renewal.match(text) == renewal.BILLING
+
+
+@pytest.mark.parametrize("text", [
+    "Привет!", "Как включить автопродление?", "Не отменяйте подписку!", "Не хочу отменять подписку",
+    "Отмените подписку и верните деньги", "Отключить подписку. Я не покупала ничего",
+    "Хочу возврат", "Как отключить автопродление? Не работает кнопка", "Я не оформлял подписку",
+    "Списали дважды", "Уже отменила, опять списали", "Что за списание? Обращусь в банк",
+    "Вы мошенники", "не могу отключить подписку", "Как отписаться? И как создать видео?",
+    "Как отключить подписку? Передумала", "отключить", "отписаться от рассылки",
+    "за что списали деньги без моего разрешения?", "списали деньги", "/start",
+])
+def test_never_auto(text):
+    assert renewal.match(text) is None
+
+
+def test_debounce_and_button(api, clock):
+    connect()
+    enable_auto(api)
+    incoming(text="Здравствуйте! Хочу")
+    clock(299)
+    incoming(2, text="отменить подписку")
+    clock(299)
+    assert not business(api)
+    incoming(2, text="отменить подписку")  # redelivery
+    clock(1)
+    desk.dispatch_due()
+    msg, = business(api)
+    assert msg["text"] == renewal.STANDARD
+    assert msg["reply_parameters"] == {"message_id":2, "allow_sending_without_reply":False}
+    assert msg["reply_markup"]["inline_keyboard"] == [[{
+        "text":"🛡 Отключить автопродление","url":"https://t.me/soulneuro_ai/Studio?startapp=v_sub"}]]
+    incoming(3, text="Почему списали деньги?")
+    assert api[-1][1]["chat_id"] == "42"
+    clock(300)
+    assert len(business(api)) == 1
+
+
+@pytest.mark.parametrize("event", ["refund", "earlier", "edit", "delete", "disconnect", "rights",
+                                   "off", "draft", "manual", "media", "forward", "late", "close",
+                                   "unknown", "timeout", "bot", "owner"])
+def test_veto(api, clock, event):
+    connect()
+    enable_auto(api)
+    incoming(text="Здравствуйте")
+    incoming(2, text="Почему списали деньги?")
+    clock(299)
+    if event == "refund":
+        incoming(3, text="Верните деньги!")
+        assert "Верните деньги!" in api[-1][1]["text"] and api[-1][1]["chat_id"]=="42"
+    elif event in ("edit", "earlier"):
+        incoming(2 if event=="edit" else 1, text="Возврат", edited=True)
+    elif event == "delete":
+        bot.handle({"deleted_business_messages":{"business_connection_id":"c1",
+                   "chat":{"id":91},"message_ids":[1]}})
+    elif event == "disconnect":
+        connect(enabled=False)
+    elif event == "rights":
+        connect(reply=False)
+    elif event in ("off","draft"):
+        say("/support")
+        click(button(api,"Пауза" if event == "off" else "Только черновики"))
+    elif event in ("manual","close"):
+        say("/support")
+        click(button(api,"<name>"))
+        click(button(api,"Изменить" if event=="manual" else "Закрыть без ответа"))
+    elif event == "media":
+        incoming(3, text="", sticker={})
+    elif event == "forward":
+        incoming(3, text="Отмените подписку", forward_origin={})
+    elif event == "late":
+        clock(301)
+    elif event == "unknown":
+        incoming(3, text="передумала")
+    elif event == "timeout":
+        db.set_state("tg_owner","")
+    elif event == "bot":
+        incoming(3, sender_business_bot={"id":123})
+    else:
+        incoming(3, **{"from":{"id":42}}, text="")
+    clock(1)
+    clock(299)
+    assert not business(api)
+    assert desk.poll_timeout() == 50
+
+
+def test_per_dialog_limit_survives_reconnect(api, clock):
+    connect()
+    enable_auto(api)
+    incoming(text="Почему списали деньги?")
+    clock(300)
+    assert business(api)[0]["text"] == renewal.BILLING
+    connect(conn="new")
+    enable_auto(api)
+    incoming(2, text="Как отписаться?", conn="new")
+    incoming(3, who=92, text="Как отписаться?", conn="new")
+    clock(300)
+    assert [m["chat_id"] for m in business(api)] == [91,92]
+    clock(86400)
+    incoming(4, text="Как отписаться?", conn="new")
+    clock(300)
+    assert [m["chat_id"] for m in business(api)] == [91,92,91]
+
+
+def test_ambiguous_auto_delivery(api, clock, monkeypatch):
+    connect()
+    enable_auto(api)
+    real = bot._call
+    def fail(method, **params):
+        result = real(method, **params)
+        if params.get("business_connection_id"):
+            raise TimeoutError
+        return result
+    monkeypatch.setattr(bot, "_call", fail)
+    incoming(text="Почему списали деньги?")
+    clock(300)
+    assert "Доставку подтвердить" in api[-1][1]["text"]
+    incoming(2, text="Как отписаться?")
+    clock(300)
+    assert len(business(api)) == 1
+
+
+
+def test_greeting_then_later_cancellation(api, clock):
+    connect()
+    enable_auto(api)
+    api.clear()
+    incoming(text="Добрый день!")
+    clock(300)
+    assert not api
+    incoming(2, text="Как отключить автопродление подписки?")
+    clock(300)
+    assert len(business(api)) == 1
+
+
+def test_new_message_wins_at_deadline(api, clock):
+    connect()
+    enable_auto(api)
+    incoming(text="Отмените подписку")
+    with desk.database() as c:
+        c.execute("UPDATE support_chats SET deadline=?", (time.time(),))
+    assert desk.poll_timeout() == 0
+    incoming(2, text="И верните деньги")
+    desk.dispatch_due()
+    assert not business(api)
+    assert api[-1][1]["chat_id"]=="42"
+
+
+def test_legacy_schema_preserves_open_cards(api, clock):
+    connect()
+    incoming(text="Нужна помощь")
+    with desk.database() as c:
+        c.execute("ALTER TABLE support_chats DROP COLUMN deadline")
+    desk.configure(ME)
+    with desk.database() as c:
+        row = c.execute("SELECT * FROM support_chats").fetchone()
+        assert row["deadline"] == 0 and row["excerpt"] == "Нужна помощь"
+    clock(300)
+    assert not business(api)
 
