@@ -512,3 +512,36 @@ def test_legacy_schema_preserves_open_cards(api, clock):
     clock(300)
     assert not business(api)
 
+
+
+def test_one_live_check_only_for_secondary(api, monkeypatch):
+    now = [1798354440]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    connect()
+    enable_auto(api)
+    secondary = int(bot.SECONDARY_ID)
+    incoming(text="Отменить подписку")
+    assert desk.poll_timeout() == 50
+    incoming(who=secondary, text="Отменить подписку")
+    incoming(2, who=secondary, text="За что списались деньги")
+    assert desk.poll_timeout() == 0
+    desk.dispatch_due()
+    msg, = business(api)
+    assert msg["chat_id"] == secondary and msg["text"] == renewal.BILLING
+    assert desk.diagnostics()["test_reply"] == "sent"
+    incoming(3, who=secondary, text="Отменить подписку")
+    assert desk.poll_timeout() == 50
+    now[0] += 1000
+    assert "test_reply" not in desk.diagnostics()
+
+
+def test_no_fast_reply_after_refund(api, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: 1798354440)
+    connect()
+    enable_auto(api)
+    secondary = int(bot.SECONDARY_ID)
+    incoming(who=secondary, text="Отменить подписку")
+    assert desk.poll_timeout() == 0
+    incoming(2, who=secondary, text="Верните деньги")
+    desk.dispatch_due()
+    assert not business(api)

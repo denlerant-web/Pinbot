@@ -133,7 +133,7 @@ def diagnostics():
                         (tg.owner(),)).fetchone()
     return dict(ready=db.get_state("support_capable") == "1", connected=row[0],
                 reply_enabled=row[1] or 0, renewal_enabled=row[2] or 0, delay_seconds=DELAY,
-                error=db.get_state("support_error") or None)
+                **_test_status(), error=db.get_state("support_error") or None)
 
 
 def _token():
@@ -290,11 +290,49 @@ def _send(link, row, automatic=False):
         return "Доставку подтвердить не удалось. Проверь диалог перед повтором и открой /support."
     with database() as c:
         _forget(c, conn, peer)
+        if automatic and _test_window(peer, now):
+            c.execute("INSERT OR REPLACE INTO state VALUES('soul_check_20261227','sent')")
     return ""
+
+
+# One live smoke test for the owner's second account, 06:52–07:08 UTC.
+# No change to matching, operator takeover, deduplication or other dialogs.
+def _test_window(peer, now):
+    from . import telegram_bot as tg
+    return str(peer) == tg.SECONDARY_ID and 1798354320 <= now < 1798355280
+
+
+def _test_status():
+    from . import telegram_bot as tg
+    if not _test_window(tg.SECONDARY_ID, time.time()):
+        return {}
+    with database() as c:
+        chat = c.execute("""SELECT state,deadline FROM support_chats
+                            WHERE peer=? AND stamp>=1798354320 ORDER BY stamp DESC LIMIT 1""",
+                         (tg.SECONDARY_ID,)).fetchone()
+    result = db.get_state("soul_check_20261227")
+    if not result and chat:
+        result = "pending" if chat["deadline"] else chat["state"]
+    return {"test_reply": result or "waiting"}
+
+
+def _advance_test(c, now):
+    from . import telegram_bot as tg
+    if not _test_window(tg.SECONDARY_ID, now):
+        return
+    row = c.execute("""SELECT ticket,excerpt FROM support_chats JOIN support_links USING(conn)
+                       WHERE peer=? AND workspace=? AND stamp>=1798354320 AND deadline>?
+                       AND state='open' AND manual=0 AND enabled=1 AND reply=1 AND mode='renewal'
+                       AND NOT EXISTS (SELECT 1 FROM state WHERE key='soul_check_20261227')""",
+                    (tg.SECONDARY_ID, tg.owner(), now)).fetchall()
+    if len(row) == 1 and renewal.match(row[0]["excerpt"]):
+        c.execute("UPDATE support_chats SET deadline=? WHERE ticket=? AND deadline>?",
+                  (now, row[0]["ticket"], now))
 
 
 def poll_timeout():
     with database() as c:
+        _advance_test(c, time.time())
         due = c.execute("SELECT MIN(deadline) FROM support_chats WHERE deadline>0").fetchone()[0]
     return 50 if due is None else min(50, max(0, math.ceil(due-time.time())))
 
