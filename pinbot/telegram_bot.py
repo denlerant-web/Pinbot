@@ -753,6 +753,8 @@ def handle(update: dict) -> None:
     if current and text.startswith("/start support_"):
         return support.pair(chat, text)
     if current and support.scope(chat):
+        if support.photo_command(chat, msg):
+            return
         if support.edit_reply(chat, msg):
             return
         if text.startswith("/start bizChat") or not workspace(chat):

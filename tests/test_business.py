@@ -15,6 +15,7 @@ def api(tmp_path, monkeypatch):
     db.set_state("tg_owner", json.dumps({"id": "42", "code": "private-test"}))
     db.set_state("tg_me", "AI_helppbot")
     bot._bind_workspace({"username": "AI_helppbot"})
+    db.set_state(desk._photo_key("42", "42"), "approved-photo")
     monkeypatch.setattr(desk, "_prompts", {})
     monkeypatch.setattr(desk, "_invite", None)
     calls = []
@@ -63,7 +64,7 @@ def button(api, label):
 
 
 def business(api):
-    return [p for method,p in api if method=="sendMessage" and p.get("business_connection_id")]
+    return [p for method,p in api if method in ("sendMessage","sendPhoto") and p.get("business_connection_id")]
 
 
 def enable_auto(api):
@@ -380,7 +381,7 @@ def test_debounce_and_button(api, clock):
     clock(1)
     desk.dispatch_due()
     msg, = business(api)
-    assert msg["text"] == renewal.STANDARD
+    assert msg["caption"] == renewal.STANDARD and msg["photo"] == "approved-photo"
     assert msg["reply_parameters"] == {"message_id":2, "allow_sending_without_reply":False}
     assert msg["reply_markup"]["inline_keyboard"] == [[{
         "text":"🛡 Отключить автопродление","url":"https://t.me/soulneuro_ai/Studio?startapp=v_sub"}]]
@@ -443,7 +444,7 @@ def test_per_dialog_limit_survives_reconnect(api, clock):
     enable_auto(api)
     incoming(text="Почему списали деньги?")
     clock(300)
-    assert business(api)[0]["text"] == renewal.BILLING
+    assert business(api)[0]["caption"] == renewal.BILLING
     connect(conn="new")
     enable_auto(api)
     incoming(2, text="Как отписаться?", conn="new")
@@ -513,35 +514,83 @@ def test_legacy_schema_preserves_open_cards(api, clock):
     assert not business(api)
 
 
+def upload(uid=42, **kwargs):
+    say("", uid, caption="/support_photo", photo=[
+        {"file_id":"full", "width":664, "height":1280},
+        {"file_id":"small", "width":100, "height":200}], **kwargs)
 
-def test_one_live_check_only_for_secondary(api, monkeypatch):
-    now = [1798354440]
-    monkeypatch.setattr(time, "time", lambda: now[0])
+
+@pytest.mark.parametrize("text,caption", [("Как отписаться?",renewal.STANDARD),
+                                           ("Почему списали деньги?",renewal.BILLING)])
+def test_one_photo_reply(api, clock, text, caption):
     connect()
     enable_auto(api)
-    secondary = int(bot.SECONDARY_ID)
-    incoming(text="Отменить подписку")
-    assert desk.poll_timeout() == 50
-    incoming(who=secondary, text="Отменить подписку")
-    incoming(2, who=secondary, text="За что списались деньги")
-    assert desk.poll_timeout() == 0
-    desk.dispatch_due()
-    msg, = business(api)
-    assert msg["chat_id"] == secondary and msg["text"] == renewal.BILLING
-    assert desk.diagnostics()["test_reply"] == "sent"
-    incoming(3, who=secondary, text="Отменить подписку")
-    assert desk.poll_timeout() == 50
-    now[0] += 1000
-    assert "test_reply" not in desk.diagnostics()
-
-
-def test_no_fast_reply_after_refund(api, monkeypatch):
-    monkeypatch.setattr(time, "time", lambda: 1798354440)
-    connect()
-    enable_auto(api)
-    secondary = int(bot.SECONDARY_ID)
-    incoming(who=secondary, text="Отменить подписку")
-    assert desk.poll_timeout() == 0
-    incoming(2, who=secondary, text="Верните деньги")
-    desk.dispatch_due()
+    upload()
+    assert api[-2][0]=="sendPhoto" and api[-2][1]["chat_id"]=="42" and not business(api)
+    assert desk.diagnostics()["photo_ready"] and "full" not in str(desk.diagnostics())
+    incoming(text=text)
+    clock(299)
     assert not business(api)
+    clock(1)
+    msg, = business(api)
+    assert ("sendPhoto",msg) in api
+    assert msg == dict(chat_id=91,business_connection_id="c1",caption=caption,photo="full",
+                       reply_parameters={"message_id":1,"allow_sending_without_reply":False},
+                       reply_markup={"inline_keyboard":[[{"text":"🛡 Отключить автопродление",
+                                    "url":"https://t.me/soulneuro_ai/Studio?startapp=v_sub"}]]})
+
+
+def test_missing_photo_handoff_and_manual_send(api, clock):
+    connect()
+    enable_auto(api)
+    db.set_state(desk._photo_key("42","42"), "")
+    assert not desk.diagnostics()["photo_ready"]
+    incoming(text="Отмените подписку")
+    clock(300)
+    assert not business(api) and "/support_photo" in api[-1][1]["text"]
+    action = button(api,"Отправить")
+    click(action)
+    assert not business(api)
+    say("/support_photo",reply_to_message={"from":{"id":42},"chat":{"id":42},
+                                          "photo":[{"file_id":"original"}]})
+    assert not business(api)
+    click(action)
+    click(action)
+    msg, = business(api)
+    assert msg["photo"]=="original" and msg["caption"]==renewal.STANDARD
+
+
+def test_photo_scope(api, clock):
+    connect()
+    enable_auto(api)
+    upload(345)
+    upload(int(bot.SECONDARY_ID))
+    upload(media_group_id="album")
+    incoming(text="",caption="/support_photo",photo=[{"file_id":"client"}])
+    say("/support_photo",reply_to_message={"from":{"id":111},"chat":{"id":42},
+                                          "photo":[{"file_id":"other"}]})
+    assert desk._photo(desk._link("42")) == "approved-photo"
+    connect(int(bot.SECONDARY_ID),"second")
+    upload(int(bot.SECONDARY_ID))
+    assert desk._photo(desk._link(bot.SECONDARY_ID)) == "full"
+    assert desk._photo(desk._link("42")) == "approved-photo"
+    assert not business(api)
+
+
+def test_failed_photo_no_plain_text_fallback(api, clock, monkeypatch):
+    connect()
+    enable_auto(api)
+    real = bot._call
+    def fail(method, **params):
+        if method=="sendPhoto":
+            real(method, **params)
+            raise TimeoutError
+        return real(method, **params)
+    monkeypatch.setattr(bot, "_call", fail)
+    upload()
+    assert desk._photo(desk._link("42"))=="approved-photo"
+    incoming(text="Как отписаться?")
+    clock(300)
+    clock(300)
+    msg, = business(api)
+    assert msg["photo"]=="approved-photo" and "text" not in msg

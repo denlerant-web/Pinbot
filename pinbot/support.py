@@ -129,11 +129,14 @@ def _mode(c, link, mode):
 def diagnostics():
     from . import telegram_bot as tg
     with database() as c:
+        active = c.execute("""SELECT uid,workspace FROM support_links WHERE workspace=?
+                            AND enabled=1 AND mode='renewal' AND reply=1""", (tg.owner(),)).fetchall()
         row = c.execute("SELECT COUNT(*),SUM(reply),SUM(mode='renewal' AND reply=1) FROM support_links WHERE workspace=? AND enabled=1",
                         (tg.owner(),)).fetchone()
     return dict(ready=db.get_state("support_capable") == "1", connected=row[0],
                 reply_enabled=row[1] or 0, renewal_enabled=row[2] or 0, delay_seconds=DELAY,
-                **_test_status(), error=db.get_state("support_error") or None)
+                photo_ready=bool(active) and all(_photo(item) for item in active),
+                error=db.get_state("support_error") or None)
 
 
 def _token():
@@ -242,6 +245,61 @@ def _recent_hit(c, uid, peer, now):
                         AND rule='renewal' AND stamp>?""", ("uid:"+uid, peer, now-DAY)).fetchone()
 
 
+PHOTO_HELP = ("Пришли в личный чат Джарвиса один скриншот как фото с подписью /support_photo. "
+              "Можно также ответить этой командой на своё фото в чате с ботом.")
+
+
+def _photo_key(workspace, uid):
+    return "renewal_photo:" + workspace + ":" + uid
+
+
+def _photo(link):
+    # The owner supplies the workspace default. A support account can change only its own image.
+    workspace = link["workspace"]
+    return (db.get_state(_photo_key(workspace, link["uid"])) or
+            db.get_state(_photo_key(workspace, workspace)))
+
+
+def photo_command(uid, msg):
+    """Only explicit uploads in a verified operator's private chat may supply a Telegram file_id."""
+    from . import telegram_bot as tg
+    if (msg.get("caption") or msg.get("text") or "").strip() != "/support_photo":
+        return False
+    if str((msg.get("from") or {}).get("id")) != uid or msg.get("business_connection_id"):
+        return True
+    workspace = scope(uid)
+    link = _link(uid)
+    if not workspace or (uid != tg.owner() and not (link and link["enabled"])):
+        tg.send("Добавить фото может владелец или подключённый аккаунт поддержки.", uid)
+        return True
+    source = msg if msg.get("photo") else (msg.get("reply_to_message") or {})
+    sizes = source.get("photo") or []
+    if (not sizes or source.get("media_group_id") or source.get("has_protected_content")
+            or str((source.get("from") or {}).get("id")) != uid
+            or str((source.get("chat") or {}).get("id")) != uid):
+        tg.send(PHOTO_HELP, uid)
+        return True
+    best = max(sizes, key=lambda x: x.get("width", 0) * x.get("height", 0))
+    photo = best.get("file_id")
+    if not photo or best.get("file_size", 0) > 10_000_000:
+        tg.send("Нужно одно фото до 10 МБ. " + PHOTO_HELP, uid)
+        return True
+    # Verify Telegram can reuse the photo before replacing a working template.
+    try:
+        tg._call("sendPhoto", chat_id=uid, photo=photo, caption=renewal.BILLING,
+                 reply_markup=_renewal_button(), protect_content=True)
+    except Exception:
+        tg.send("Не удалось проверить фото. Настройки не изменены. " + PHOTO_HELP, uid)
+        return True
+    db.set_state(_photo_key(workspace, uid), photo)
+    tg.send("✓ Фото сохранено. Выше пример ответа. К обеим инструкциям прикреплю этот снимок.", uid)
+    return True
+
+
+def _renewal_button():
+    return {"inline_keyboard":[[{"text":renewal.BUTTON, "url":renewal.URL}]]}
+
+
 def _send(link, row, automatic=False):
     """Claim the exact incoming revision. No automatic retry on an uncertain delivery."""
     from . import telegram_bot as tg
@@ -252,11 +310,17 @@ def _send(link, row, automatic=False):
     if now - row["stamp"] >= DAY:
         return "Окно ответа истекло. Дождись нового сообщения."
     text = renewal.match(row["excerpt"]) if automatic else row["draft"]
-    extra = {}
     if automatic and (link["mode"] != "renewal" or not text):
         return "Нужен ответ оператора."
     if text in (renewal.STANDARD, renewal.BILLING):
-        extra["reply_markup"] = {"inline_keyboard":[[{"text":renewal.BUTTON, "url":renewal.URL}]]}
+        photo = _photo(link)
+        if not photo:
+            return "Инструкцию не отправил. Нет фото. " + PHOTO_HELP
+        method = "sendPhoto"
+        payload = dict(photo=photo, caption=text, reply_markup=_renewal_button())
+    else:
+        method = "sendMessage"
+        payload = dict(text=text, link_preview_options={"is_disabled":True})
     with database() as c:
         c.execute("BEGIN IMMEDIATE")
         current = c.execute("""SELECT 1 FROM support_links WHERE conn=? AND revision=?
@@ -279,8 +343,7 @@ def _send(link, row, automatic=False):
         if claimed.rowcount != 1:
             return "Карточка устарела. Открой /support."
     try:
-        tg._call("sendMessage", business_connection_id=conn, chat_id=peer, text=text,
-                 link_preview_options={"is_disabled":True}, **extra,
+        tg._call(method, business_connection_id=conn, chat_id=peer, **payload,
                  reply_parameters={"message_id":row["mid"], "allow_sending_without_reply":False})
     except Exception:
         with database() as c:
@@ -290,49 +353,11 @@ def _send(link, row, automatic=False):
         return "Доставку подтвердить не удалось. Проверь диалог перед повтором и открой /support."
     with database() as c:
         _forget(c, conn, peer)
-        if automatic and _test_window(peer, now):
-            c.execute("INSERT OR REPLACE INTO state VALUES('soul_check_20261227','sent')")
     return ""
-
-
-# One live smoke test for the owner's second account, 06:52–07:08 UTC.
-# No change to matching, operator takeover, deduplication or other dialogs.
-def _test_window(peer, now):
-    from . import telegram_bot as tg
-    return str(peer) == tg.SECONDARY_ID and 1798354320 <= now < 1798355280
-
-
-def _test_status():
-    from . import telegram_bot as tg
-    if not _test_window(tg.SECONDARY_ID, time.time()):
-        return {}
-    with database() as c:
-        chat = c.execute("""SELECT state,deadline FROM support_chats
-                            WHERE peer=? AND stamp>=1798354320 ORDER BY stamp DESC LIMIT 1""",
-                         (tg.SECONDARY_ID,)).fetchone()
-    result = db.get_state("soul_check_20261227")
-    if not result and chat:
-        result = "pending" if chat["deadline"] else chat["state"]
-    return {"test_reply": result or "waiting"}
-
-
-def _advance_test(c, now):
-    from . import telegram_bot as tg
-    if not _test_window(tg.SECONDARY_ID, now):
-        return
-    row = c.execute("""SELECT ticket,excerpt FROM support_chats JOIN support_links USING(conn)
-                       WHERE peer=? AND workspace=? AND stamp>=1798354320 AND deadline>?
-                       AND state='open' AND manual=0 AND enabled=1 AND reply=1 AND mode='renewal'
-                       AND NOT EXISTS (SELECT 1 FROM state WHERE key='soul_check_20261227')""",
-                    (tg.SECONDARY_ID, tg.owner(), now)).fetchall()
-    if len(row) == 1 and renewal.match(row[0]["excerpt"]):
-        c.execute("UPDATE support_chats SET deadline=? WHERE ticket=? AND deadline>?",
-                  (now, row[0]["ticket"], now))
 
 
 def poll_timeout():
     with database() as c:
-        _advance_test(c, time.time())
         due = c.execute("SELECT MIN(deadline) FROM support_chats WHERE deadline>0").fetchone()[0]
     return 50 if due is None else min(50, max(0, math.ceil(due-time.time())))
 
@@ -490,6 +515,10 @@ def menu(uid, mid=None, page=0):
         if not link["reply"]:
             lines.append("В Telegram не выдано право отвечать клиентам.")
         if link["mode"] == "renewal":
+            if _photo(link):
+                lines.append("Фото инструкции  •  <b>прикреплено</b>")
+            else:
+                lines.append("<b>Жду фото для автоответов.</b> " + PHOTO_HELP)
             lines.extend(["", "Только отмена подписки, автопродление и простые вопросы о списании.",
                           "Жду 5 минут с последнего сообщения. Если ты ответишь, отменю отправку.",
                           "<i>Один автоответ за 24 часа на диалог. Возвраты и спорные вопросы оставлю тебе.</i>"])
@@ -545,6 +574,7 @@ def _card(link, ticket, mid=None, note=""):
         lines.append("<i>" + escape(note) + "</i>")
     lines.extend(["", escape(row["excerpt"]), "", "<b>Черновик</b>", escape(row["draft"])])
     if row["draft"] in (renewal.STANDARD, renewal.BILLING):
+        lines.append("📷 Фото инструкции" if _photo(link) else "⚠️ Для отправки нужно фото.")
         lines.append('<a href="' + renewal.URL + '">' + renewal.BUTTON + '</a>')
     rows = []
     if link["reply"]:
