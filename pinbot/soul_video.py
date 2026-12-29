@@ -23,6 +23,7 @@ _pending = {}
 _lock = threading.Lock()
 _busy = set()
 _last_error = ""
+_progress = None
 HELP = ("<b>SOUL · Промпт по рилсу</b>\n\nПришли видео файлом или как видео до 60 секунд и 20 МБ. "
         "В подписи можно указать модель и пожелание, например «Seedance 2.5, заменить девушку слева».\n\n"
         "Нажми «Промпт SOUL» и выбери, что загрузишь в генератор. "
@@ -68,7 +69,9 @@ def diagnostics():
     except Exception:
         state = "offline"
     from . import telegram_bot as tg
-    return {"worker": state, "login_error":reason, "last_error": _last_error, "gemini":gemini.configured(tg.owner()),
+    current=_progress
+    progress={"stage":current[0],"seconds":int(time.monotonic()-current[1])} if current else None
+    return {"worker": state, "login_error":reason, "last_error": _last_error, "progress":progress, "gemini":gemini.configured(tg.owner()),
             "gemini_model":gemini.MODEL, "gemini_setup":gemini.setup_status()}
 
 
@@ -235,18 +238,41 @@ def click(chat,value,mid):
         return tg.send("Ещё разбираю предыдущий ролик. Нажми кнопку чуть позже.",chat)
     clear(chat)
     try:
-        tg._screen(chat,mid,"Готовлю видео для Gemini…" if native else "Проверяю Codex и готовлю кадры…",[[tg.main_button()]])
         args=(chat,owner,job[3],job[4],mode)
-        threading.Thread(target=process,args=args+(True,) if native else args,daemon=True).start()
+        threading.Thread(target=process,args=args+(True,) if native else args,
+                         kwargs={"mid":mid},daemon=True).start()
     except Exception:
         with _lock:
             _busy.discard(chat)
         raise
 
 
-def process(chat,owner,file_id,caption,mode,native=False):
+def process(chat,owner,file_id,caption,mode,native=False,mid=None):
     from . import telegram_bot as tg
-    global _last_error
+    global _last_error, _progress
+    started=time.monotonic()
+    def update(stage,label):
+        global _progress
+        _progress=(stage,started)
+        if mid and tg.workspace(chat)==owner:
+            try:
+                tg._call("editMessageText", chat_id=chat, message_id=mid, text=label,
+                         reply_markup={"inline_keyboard":[]})
+            except Exception:
+                pass  # A missed intermediate update must not abort the video job.
+
+    def finish(message):
+        if tg.workspace(chat)!=owner:
+            return
+        if mid:
+            try:
+                tg._call("editMessageText",chat_id=chat,message_id=mid,text=message,
+                         disable_web_page_preview=True,parse_mode="HTML",
+                         reply_markup={"inline_keyboard":[[tg.main_button()]]})
+                return
+            except Exception:
+                pass
+        tg.send(message,chat,parse_mode="HTML",protect_content=False)
     errors={**gemini.ERRORS,
         "login":"Для Codex нужен вход. Открой /codex с основного аккаунта. Видео не отправлено.",
         "busy":"Codex занят другим роликом. Попробуй позже.",
@@ -254,41 +280,63 @@ def process(chat,owner,file_id,caption,mode,native=False):
         "file":"Не смог прочитать видео. Пришли его в формате MP4.",
         "format":"Сервис не вернул готовый промпт по правилам SOUL. Пришли ролик повторно с уточнением.",
         "offline":"Обработчик Codex пока недоступен. Попробуй позже.",
-        "codex":"Codex не завершил разбор. Проверь вход и доступные лимиты."
+        "codex_timeout":"Codex не успел завершить разбор за 3 мин 30 с. Попробуй прислать более короткий фрагмент.",
+        "codex_network":"Во время разбора прервалась связь с Codex. Попробуй позже.",
+        "codex_limit":"Codex сообщил о лимите запросов. Проверь доступные лимиты и повтори позже.",
+        "codex_access":"Сервис отклонил запрос Codex. Проверь доступ к Codex в своём аккаунте.",
+        "codex_auth":"Сервис отклонил авторизацию Codex. Проверь состояние входа в /codex.",
+        "codex_model":"Модель Codex недоступна для этого аккаунта. Нужно проверить настройки обработчика.",
+        "codex_size":"Codex не принял кадры ролика. Попробуй более короткий фрагмент.",
+        "codex_config":"Не удалось запустить анализ. Нужно проверить параметры Codex на сервере.",
+        "codex_resource":"На сервере не хватило ресурсов для обработки ролика. Попробуй более короткий фрагмент.",
+        "codex_stopped":"Сервер остановил обработку Codex до завершения разбора.",
+        "codex":"Codex завершил работу без результата. Причину определить не удалось."
     }
     stage="offline"
     try:
         if not owner or tg.workspace(chat)!=owner:
             return
+        _last_error=""
+        update("download","1 из 3 · Получаю ролик из Telegram…")
         model=model_for(caption)
         if native:
             if not gemini.configured(owner):
                 raise Problem("missing")
             stage="file"
-            video=gemini.prepare(download(file_id))
+            data=download(file_id)
+            update("prepare","2 из 3 · Подготавливаю видео и звук…")
+            video=gemini.prepare(data)
             if tg.workspace(chat)!=owner:
                 return
             stage="provider"
+            update("gemini","3 из 3 · Gemini разбирает ролик…")
             answer=gemini.analyze(owner,video,mode,model,caption)
         else:
             if not rpc({"status": True},12).get("ready"):
                 raise Problem("offline")
             stage="file"
-            content=extract(download(file_id))
+            data=download(file_id)
+            update("prepare","2 из 3 · Выбираю кадры и распознаю речь…")
+            content=extract(data)
             if tg.workspace(chat)!=owner:
                 return
             stage="codex"
-            answer=rpc(dict(content,mode=mode,model=model,caption=caption),245)
+            update("codex","3 из 3 · Codex разбирает кадры и пишет промпт SOUL.\n\nЭто может занять несколько минут. Повторно отправлять ролик не нужно.")
+            try:
+                answer=rpc(dict(content,mode=mode,model=model,caption=caption),245)
+            except TimeoutError:
+                raise Problem("codex_timeout") from None
+            except (OSError,ValueError):
+                raise Problem("offline") from None
         stage="format"
         text=render(answer,mode,model,caption)
         _last_error=""
-        if tg.workspace(chat)==owner:
-            tg.send(text,chat,parse_mode="HTML",protect_content=False)
+        finish(text)
         return
     except Exception as exc:
         _last_error=str(exc) if isinstance(exc,(Problem,gemini.Failure)) and str(exc) in errors else stage
-        if tg.workspace(chat)==owner:
-            tg.send(errors[_last_error],chat)
+        finish(errors[_last_error])
     finally:
+        _progress=None
         with _lock:
             _busy.discard(chat)
