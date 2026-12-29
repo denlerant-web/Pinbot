@@ -644,6 +644,7 @@ def _register_commands(chat=None):
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
     if chat == owner():
+        commands["codex"]="Подключить Codex для рилсов"
         commands["gemini"]="Подключить Gemini для рилсов"
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
     scope = {"type":"chat","chat_id":chat}
@@ -681,15 +682,24 @@ def _command(chat, text, message_id=None, *, keep_input=False):
                 return _video_report(chat,message_id)
             if cmd == "upload":
                 return video_upload.start(chat,message_id)
-            if cmd in ("soul","gemini"):
+            if cmd in ("soul","gemini","codex"):
                 from . import gemini
                 primary=owner()
-                if cmd=="gemini" and primary!=chat:
+                if cmd!="soul" and primary!=chat:
                     return send("Настройки доступны с основного аккаунта.",chat)
                 rows=[[main_button()]]
                 if primary==chat and dashboard_url().startswith("https://"):
-                    rows.insert(0,[{"text":"Настроить Gemini","web_app":{"url":dashboard_url()+"/gemini"}}])
+                    if cmd!="codex":
+                        rows.insert(0,[{"text":"Настроить Gemini","web_app":{"url":dashboard_url()+"/gemini"}}])
+                    if cmd!="gemini":
+                        rows.insert(0,[{"text":"Настроить Codex","web_app":{"url":dashboard_url()+"/codex"}}])
+                if cmd=="codex":
+                    return _screen(chat,message_id,"<b>Codex · Промпт SOUL</b>\n\n"
+                        "Открой настройку и подтверди вход на сайте OpenAI. Сессия сохранится на сервере Джарвиса. "
+                        "Код никому не отправляй, в том числе боту.",rows,parse_mode="HTML")
                 status="Gemini 3.8 Flash подключена" if gemini.configured(primary) else "Gemini не подключена"
+                if cmd=="soul" and not gemini.configured(primary):
+                    status="Промпты по видео · Codex"
                 info=(soul_video.HELP if cmd=="soul" else
                       "Для бесплатного доступа выбери проект Google AI Studio без оплаты. "
                       "Ключ вводи только в форме. Не присылай его в чат.")

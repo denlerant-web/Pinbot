@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Джарвис · Codex</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f1f2;--panel:#fff;--fg:#241b21;--sub:#655960;--accent:#8d2948;--soft:#f8edf1}
+@media(prefers-color-scheme:dark){:root{--bg:#110e11;--panel:#211b20;--fg:#fff7fa;--sub:#d0bec7;--accent:#ffabc2;--soft:#38222c}}
+*{box-sizing:border-box}body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:510px;margin:auto;padding:calc(25px + env(safe-area-inset-top)) 18px calc(25px + env(safe-area-inset-bottom))}
+header{font-weight:750;letter-spacing:2.6px;font-size:12px;color:var(--accent)}
+h1{font-size:35px;letter-spacing:-1.3px;line-height:1.15;margin:24px 0 10px}
+p{margin:0 0 16px;color:var(--sub)}
+section{padding:21px;border-radius:24px;background:var(--panel);margin:22px 0 16px}
+h2{font-size:19px;line-height:1.25;margin:0 0 10px}
+small{display:block;color:var(--sub);font-size:14px}
+button,a{display:block;width:100%;margin:12px 0 0;padding:14px 8px;text-align:center;text-decoration:none;border:0;border-radius:15px;background:var(--soft);color:var(--accent);font:inherit;font-weight:650;cursor:pointer}
+[hidden]{display:none!important}.primary{background:#912f50;color:white}
+button:disabled{opacity:.55}
+code{display:block;font:700 25px/1.2 ui-monospace,monospace;text-align:center;letter-spacing:1px;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all;color:var(--accent);background:var(--soft);border-radius:15px;padding:17px 5px;margin-bottom:12px}
+#cancel{background:none;color:var(--sub);font-size:14px;padding:6px}
+#timer{margin:0 0 10px;text-align:center;font-size:14px}
+</style>
+<main>
+<header>ДЖАРВИС · SOUL</header>
+<h1>Codex для рилсов</h1>
+<p>После выбора «Промпт SOUL» и режима разбора Codex получит кадры, подпись и расшифровку речи.</p>
+<section>
+<div role="status"><h2 id="title">Проверяю подключение…</h2><p id="description"></p></div>
+<div id="challenge" hidden>
+<code id="code"></code>
+<p id="timer"></p>
+<small>Вводи код только на auth.openai.com и только для входа на свой сервер. Никому его не отправляй.</small>
+<a class="primary" href="https://auth.openai.com/codex/device" rel="noopener noreferrer" target="_blank">Открыть сайт OpenAI</a>
+</div>
+<button id="start" class="primary" hidden>Получить код входа</button>
+<button id="check" hidden>Проверить подключение</button>
+<button id="cancel" hidden>Отменить вход</button>
+</section>
+<small>Если OpenAI попросит разрешить вход по коду устройства, открой настройки безопасности ChatGPT. Пароль вводи только на сайте OpenAI.</small>
+</main>
+<script src="/mini/codex.js"></script>
+</html>

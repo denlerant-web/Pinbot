@@ -142,3 +142,47 @@ def test_provider_is_pinned_before_confirmation(local,monkeypatch):
     fake.assert_not_called()
     assert "изменились" in tg._call.call_args.kwargs["text"]
 
+
+
+def test_device_owner_only(local,monkeypatch):
+    rpc=Mock(return_value={"state":"idle"})
+    monkeypatch.setattr(s,"rpc",rpc)
+    path="/mini/codex"
+    for suffix in ("",".js"):
+        page=local.get(path+suffix)
+        assert page.status_code==200 and "no-store" in page.headers["cache-control"]
+    tg._command("7","/codex")
+    assert "/mini/codex" in str(tg._call.call_args)
+    tg._command(str(tg.SECONDARY_ID),"/codex")
+    assert "/mini/codex" not in str(tg._call.call_args)
+    for auth in ({},headers(8),headers(7,1000),headers(int(tg.SECONDARY_ID))):
+        for action in ("start","status","cancel"):
+            assert local.post(path,headers={**auth,"X-Device-Action":action}).status_code==403
+    for action in ("","login","exec"):
+        assert local.post(path,headers={**headers(),"X-Device-Action":action}).status_code==400
+    rpc.assert_not_called()
+
+
+def test_device_scope(local,monkeypatch):
+    path="/mini/codex"
+    rpc=Mock(return_value={"state":"pending","code":"TEST-ONLY","secret":FAKE})
+    monkeypatch.setattr(s,"rpc",rpc)
+    def post(action):
+        return local.post(path,headers={**headers(),"X-Device-Action":action},
+                          json={"cmd":FAKE,"url":"https://example.test"})
+    result=post("start")
+    assert result.json()=={"state":"pending","code":"TEST-ONLY"}
+    assert "no-store" in result.headers["cache-control"]
+    rpc.assert_called_once_with({"device":"start"},32)
+    assert post("status").json()=={"state":"pending"}
+    rpc.return_value["code"]="<not-valid>"
+    assert post("start").json()=={"state":"unavailable"}
+    rpc.return_value["state"]="ready"
+    assert post("status").json()=={"state":"ready"}
+    rpc.return_value["state"]="idle"
+    assert post("cancel").json()=={"state":"idle"}
+    rpc.side_effect=s.Problem("busy")
+    assert post("start").json()=={"state":"busy"}
+    rpc.side_effect=OSError(FAKE)
+    assert post("status").json()=={"state":"unavailable"}
+

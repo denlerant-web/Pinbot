@@ -4,7 +4,7 @@ RUN npm install -g @openai/codex@0.180.0 --no-audit --no-fund \
     && mkdir -p /run/soul /home/node/.codex \
     && chown node:node /run/soul /home/node/.codex
 WORKDIR /opt/soul
-COPY --chmod=0644 worker.mjs rules.md ./
+COPY --chmod=0644 worker.mjs device.mjs rules.md ./
 ENV HOME=/home/node CODEX_HOME=/home/node/.codex
 USER node
 CMD ["node", "worker.mjs"]
