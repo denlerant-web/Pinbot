@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db, crm, support, voice, soul_video
+from . import db, crm, support, voice, soul_video, video_upload
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -102,6 +102,7 @@ def _pin_rows():
     switch = (B_RESUME,"ui:resume") if paused else (B_PAUSE,"ui:pause")
     keys = _inline([(B_STATS,"ui:stats"), (B_POSTS,"ui:posts")],
                    [(B_PLAN,"ui:schedule"), switch],
+                   [("🎬 Загрузить видео","ui:upload")],
                    [(B_SETTINGS,"ui:settings"), (B_HELP,"ui:help")])["inline_keyboard"]
     return keys + [[_dashboard_button()], [main_button()]]
 
@@ -461,8 +462,8 @@ def _group_added(upd: dict) -> None:
 _video_lock = threading.Lock()
 
 
-def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: list[dict]) -> None:
-    """Download a video Denis sent and publish it as a video pin on every account (one video at a time)."""
+def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: list[dict], *, fixed=False) -> None:
+    """Download a video Denis sent and publish it as a video pin on the selected accounts (one video at a time)."""
     from pathlib import Path
     from . import video_pins
     from .settings import DATA
@@ -479,7 +480,7 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
         lines = []
         for acc in accounts:
             try:
-                pin = video_pins.publish(acc, path, caption)
+                pin = video_pins.publish(acc, path, caption, fixed=True) if fixed else video_pins.publish(acc, path, caption)
                 lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
             except Exception:
                 lines.append(f"❌ {acc['id']} · проверьте доску перед повтором")
@@ -500,7 +501,7 @@ def diagnostics() -> dict:
     chat = owner()
     return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
-            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(), "soul": soul_video.diagnostics(),
+            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(), "soul": soul_video.diagnostics(), "video_upload": True,
             "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
@@ -558,6 +559,8 @@ def _callback(q):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
         return
+    if action == "upload":
+        return video_upload.click(chat,value,q["message"].get("message_id"))
     if action == "soul":
         return soul_video.click(chat, value, q["message"].get("message_id"))
     if action == "voice":
@@ -590,7 +593,7 @@ def _callback(q):
         else:
             _settings(chat)
     elif action == "ui" and value in (
-            "home", "limit", "add", "videos", "dashboard", "help", "pinterest", "trends",
+            "home", "limit", "add", "videos", "upload", "dashboard", "help", "pinterest", "trends",
             "stats", "posts", "schedule", "settings", "pause", "resume", "cancel", "app"):
         _command(chat, "/" + value, q.get("message", {}).get("message_id"))
 
@@ -621,7 +624,7 @@ def _register_commands(chat=None):
                 "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
-                "soul":"Промпт по ролику через Codex",
+                "soul":"Промпт по ролику через Codex", "upload":"Загрузить видео в Pinterest",
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
@@ -647,6 +650,7 @@ def _command(chat, text, message_id=None, *, keep_input=False):
         crm.clear(chat)
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
+        video_upload.clear(chat)
         voice.cancel(chat)
         soul_video.clear(chat)
     if text.startswith("/"):
@@ -655,6 +659,8 @@ def _command(chat, text, message_id=None, *, keep_input=False):
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            if cmd == "upload":
+                return video_upload.start(chat,message_id)
             if cmd == "soul":
                 return send(soul_video.HELP,chat,parse_mode="HTML")
             if cmd == "voice":
@@ -799,6 +805,8 @@ def handle(update: dict) -> None:
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
                                .startswith("video/") else None)
     if vid:
+        if video_upload.receive(chat,vid,msg):
+            return
         crm.clear(chat)
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
