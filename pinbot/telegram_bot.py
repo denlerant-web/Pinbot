@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db, crm, support, voice, soul_video, video_upload
+from . import db, crm, support, voice, soul_video, video_upload, memory, radar
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -49,7 +49,9 @@ def _main_rows():
     return [[{"text": B_PIN, "callback_data":"ui:pinterest"},
              {"text": B_PARTNERS, "callback_data":"crm:home"}],
             [{"text": B_TRENDS, "callback_data":"ui:trends"}, mini_button(B_APP)],
-            [{"text":"💬 Поддержка", "callback_data":"helpdesk:menu"}, main_button()]]
+            [{"text":"☀️ Мой день", "callback_data":"day:show"},memory.button("🧠 Второй мозг","home")],
+            [{"text":"🔎 Конкуренты","callback_data":"radar:home"},{"text":"💬 Поддержка", "callback_data":"helpdesk:menu"}],
+            [main_button()]]
 
 
 def _keyboard(chat):
@@ -509,7 +511,8 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
 
 def diagnostics() -> dict:
     chat = owner()
-    return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
+    return {"menu_version": 5, "mini_menu": db.get_state("tg_app_menu"),
+            "radar":radar.status(chat), "morning":"10:00 Europe/Moscow", "notebook":True,
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
             "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(), "soul": soul_video.diagnostics(), "video_upload": True,
             "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
@@ -535,20 +538,20 @@ def _settings(chat: str, message_id=None) -> None:
             markup["inline_keyboard"], parse_mode="HTML")
 
 
-def _video_prompt(vid, msg, chat):
+def _video_prompt(vid, msg, chat, notice=""):
     caption = msg.get("caption") or ""
     nonce = secrets.token_hex(8)
     row = soul_video.offer(chat, vid, caption, nonce)
     if vid.get("file_size", 0) > 20 * 1024 * 1024:
-        return send("Видео больше 20 МБ. Пришлите файл меньшего размера.", chat)
+        return send(notice+"Видео больше 20 МБ. Пришлите файл меньшего размера.", chat)
     targets = () if dry_run() else tuple(a["id"] for a in _accounts())
     if not targets:
         if row:
-            return send("Видео получено. Для разбора выбери «Промпт SOUL».", chat, reply_markup=_inline(row))
-        return send("Для разбора SOUL пришли видео до 60 секунд и 20 МБ.", chat)
+            return send(notice+"Видео получено. Для разбора выбери «Промпт SOUL».", chat, reply_markup=_inline(row))
+        return send(notice+"Для разбора SOUL пришли видео до 60 секунд и 20 МБ.", chat)
     name = vid.get("file_name") or f"Видео · {vid.get('duration', 0)} с"
     _pending[chat] = (nonce, time.monotonic(), targets, vid["file_id"], name, caption)
-    send(f"🎬 {name}\n{caption[:400]}\n\nЧто сделать с видео?\n"
+    send(notice+f"🎬 {name}\n{caption[:400]}\n\nЧто сделать с видео?\n"
          f"Pinterest · {', '.join(targets)}\nРучная отправка не зависит от паузы расписания.\n"
          "Подтверждение действует 10 минут.", chat,
          reply_markup=_inline([("Опубликовать в Pinterest", "post:"+nonce), (B_CANCEL, "cancel:"+nonce)],
@@ -569,6 +572,18 @@ def _callback(q):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
         return
+    if _waiting.get(chat) in ("mem_save","mem_search"):
+        _waiting.pop(chat,None)
+    if action in ("mem","radar","day"):
+        mid=q.get("message",{}).get("message_id")
+        crm.clear(chat)
+        _waiting.pop(chat,None)
+        video_upload.clear(chat)
+        if action=="mem":
+            return memory.click(chat,value,mid)
+        if action=="radar":
+            return radar.show(chat,value,mid)
+        return crm.summary(chat,mid=mid,full=True)
     if action == "vstats":
         days, _, account = value.partition(":")
         if days in ("7","30") and (account=="all" or account in [a["id"] for a in _accounts()]):
@@ -635,7 +650,10 @@ def _register_commands(chat=None):
     chat = chat or owner()
     if not workspace(chat) or not token():
         return
-    commands = {"menu":"Главное меню", "pinterest":"Pinterest", "partners":"Партнёры",
+    commands = {"menu":"Главное меню","morning":"Мой день · общая сводка",
+                "brain":"Второй мозг · все записи","save":"Сохранить текст или ответ на сообщение",
+                "recall":"Найти запись по словам","watch":"Конкуренты · изменения и источники",
+                "pinterest":"Pinterest", "partners":"Партнёры",
                 "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
@@ -678,6 +696,17 @@ def _command(chat, text, message_id=None, *, keep_input=False):
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            arg=parts[1].strip() if len(parts)>1 else ""
+            if cmd=="morning":
+                return crm.summary(chat,full=True,mid=message_id)
+            if cmd=="watch":
+                return radar.show(chat,"add:"+arg if arg else "home",message_id)
+            if cmd=="brain":
+                return memory.home(chat,message_id)
+            if cmd=="save":
+                return memory.capture(chat,{"text":arg}) if arg else memory.click(chat,"save",message_id)
+            if cmd=="recall":
+                return memory.listing(chat,query=arg[:200]) if arg else memory.click(chat,"search",message_id)
             if cmd == "videostats":
                 return _video_report(chat,message_id)
             if cmd == "upload":
@@ -747,6 +776,9 @@ def _command(chat, text, message_id=None, *, keep_input=False):
     elif text in (B_HELP, "/help"):
         _screen(chat, message_id,
                 "<b>Быстрые команды</b>\n/menu  Главное меню     /app  Миниапп\n\n"
+                "<b>Мой день · 10:00 мск</b>\n/morning  Общая сводка\n"
+                "/brain  Второй мозг     /save  Записать\n/recall  Поиск по словам\n"
+                "/watch  Конкуренты     /watch @channel  Добавить канал\n\n"
                 "<b>Голос</b>\n/voice  Примеры     /reminders  Личные напоминания\n\n"
                 "<b>Поддержка</b>\n/support  Обращения и ответы\n\n"
                 "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
@@ -816,6 +848,18 @@ def handle(update: dict) -> None:
         return
     text = (msg.get("text") or "").strip()
     current = owner()
+    # Forwarded material is data, never a command or a customer reply.
+    if workspace(chat) and not msg.get("business_connection_id") and not msg.get("sender_business_bot"):
+        if memory.forwarded(msg) and not (msg.get("video") or
+                str((msg.get("document") or {}).get("mime_type","")).startswith("video/")):
+            if _waiting.get(chat) in ("mem_save","mem_search"):
+                _waiting.pop(chat,None)
+            return memory.capture(chat,msg)
+        if text=="/save" and msg.get("reply_to_message"):
+            return memory.capture(chat,msg["reply_to_message"])
+        if msg.get("voice") and _waiting.get(chat)=="mem_save":
+            _waiting.pop(chat,None)
+            return memory.capture(chat,msg)
     if current and text.startswith("/start support_"):
         return support.pair(chat, text)
     if msg.get("voice") and workspace(chat):
@@ -848,10 +892,15 @@ def handle(update: dict) -> None:
     if vid:
         if video_upload.receive(chat,vid,msg):
             return
+        notice=""
+        if memory.forwarded(msg) or _waiting.get(chat)=="mem_save":
+            ident,added=memory.save(chat,msg)
+            if ident:
+                notice=("✓ Сохранено во «Второй мозг»" if added else "Уже во «Втором мозге»")+" · /brain\n\n"
         crm.clear(chat)
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
-        return _video_prompt(vid, msg, chat)
+        return _video_prompt(vid, msg, chat,notice)
     if text and voice.text_reminder(chat, msg):
         return
     if text.startswith("/") and crm.handle_link(chat,text):
@@ -863,6 +912,8 @@ def handle(update: dict) -> None:
         return _command(chat, text)
     # An explicit partner handle takes precedence over every unfinished form.
     if text and crm.quick(chat, text):
+        return
+    if memory.receive(chat,msg):
         return
     if chat in _waiting:
         if not text:

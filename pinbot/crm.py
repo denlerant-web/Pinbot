@@ -299,7 +299,7 @@ def listing(chat, mode, page, mid=None):
     return send(chat,"\n\n".join(text),rows,mid)
 
 
-def summary(chat, current=None, automatic=False, mid=None):
+def summary(chat, current=None, automatic=False, mid=None, full=False):
     current = current or now()
     day = current.date()
     start, end = stamp(day,0), stamp(day+dt.timedelta(days=1),0)
@@ -312,25 +312,37 @@ def summary(chat, current=None, automatic=False, mid=None):
     lines = [f"<b>📋 Сводка  ·  {day:%d.%m.%Y}</b>", f"<i>На {current:%H:%M} мск</i>",""]
     rows = []
     bot = bot_name()
+    full=full or automatic
+    if full:
+        from . import briefing
+        lines += briefing.sections(chat,current)
+        lines.append("<b>Партнёры</b>")
+    visible=2 if full else 4
     for caption, subset in [("🔴 Просрочено",[r for r in jobs if r["due"]<start]),
                              ("🗓 Сегодня",[r for r in jobs if r["due"]>=start])]:
         if not subset:
             continue
         lines.append(f"<b>{caption} · {len(subset)}</b>")
-        for r in subset[:4]:
+        for r in subset[:visible]:
             when = pretty(r["due"]) if r["due"] < start else dt.datetime.fromtimestamp(r["due"],ZONE).strftime("%H:%M")
             lines.append("\n"+task_line(r,bot,when))
-        if len(subset)>4:
-            lines.append(f"<i>Ещё {len(subset)-4} в разделе «Задачи»</i>")
+        if len(subset)>visible:
+            lines.append(f"<i>Ещё {len(subset)-visible} в разделе «Задачи»</i>")
         lines.append("")
     if not jobs:
-        lines += ["<b>На сегодня всё сделано</b>",""]
+        lines += ["Задач по партнёрам на сегодня нет." if full else "<b>На сегодня всё сделано</b>",""]
     added = f"  <i>+{new} сегодня</i>" if new else ""
     lines.append(f"<b>Контакты · {sum(nums)}</b>"+added)
     lines += [f"{DOTS[i]} {stage}  <b>{nums[i]}</b>" for i,stage in enumerate(STAGES)]
     if jobs:
         lines += ["", hint(bot)]
     rows.append([button("Все задачи","list:tasks:0"),button("‹ Партнёры","home")])
+    if full:
+        rows += [[{"text":"Второй мозг","callback_data":"mem:home"},{"text":"Конкуренты","callback_data":"radar:home"}],
+                 [{"text":"Напоминания","callback_data":"voice:list"},tg.main_button()]]
+        if len("\n".join(lines))>3950:
+            lines=[s for s in lines if "start=card_" not in s]
+            lines.append(f"Задачи партнёров · {len(jobs)}. Открой «Все задачи».")
     if not send(chat,"\n".join(lines),rows,mid):
         return
     if automatic:
@@ -350,6 +362,8 @@ def _deliver():
     ts = int(current.timestamp())
     day = current.date()
     with database() as c:
+        initial=day if current.hour>=12 else day-dt.timedelta(days=1)
+        c.execute("INSERT OR IGNORE INTO crm_daily(owner,sent) VALUES(?,?)",(chat,initial.isoformat()))
         daily = c.execute("""UPDATE crm_daily SET lease=? WHERE owner=? AND sent<? AND lease<=?
                             AND ? >= ?""",(ts+300,chat,day.isoformat(),ts,ts,stamp(day))).rowcount
     if daily:
