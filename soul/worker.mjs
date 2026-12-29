@@ -32,7 +32,7 @@ async function processJob(job) {
     if(job.device==='status' || job.device==='start') {
       if(signedIn) return {state:'ready'}
       if(job.device==='start') return await device.start()
-      return {state:'idle'}
+      return device.failure() ? {state:'idle',reason:device.failure()} : {state:'idle'}
     }
     if(!signedIn) return {error:'login'}
     if(job.status===true) return {ready:true}

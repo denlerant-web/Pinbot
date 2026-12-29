@@ -48,16 +48,27 @@ def rpc(job, timeout):
     return reply
 
 
+def device_reason(result):
+    value=result.get("reason")
+    if isinstance(value,str) and re.fullmatch(
+            r"http_[45][0-9]{2}|network|tls|timeout|request|protocol|client|disabled|confirmation|expired",value):
+        return value
+    return None
+
+
 def diagnostics():
     # Status does not read media or make a model request.
+    reason=None
     try:
-        state = "ready" if rpc({"status": True}, 2).get("ready") else "offline"
+        result=rpc({"device":"status"}, 3)
+        state={"pending":"pending","ready":"ready","idle":"login"}.get(result.get("state"),"offline")
+        reason=device_reason(result)
     except Problem as exc:
         state = str(exc) if str(exc) in ("busy","login") else "offline"
     except Exception:
         state = "offline"
     from . import telegram_bot as tg
-    return {"worker": state, "last_error": _last_error, "gemini":gemini.configured(tg.owner()),
+    return {"worker": state, "login_error":reason, "last_error": _last_error, "gemini":gemini.configured(tg.owner()),
             "gemini_model":gemini.MODEL, "gemini_setup":gemini.setup_status()}
 
 
