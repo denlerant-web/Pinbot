@@ -193,3 +193,90 @@ def test_render_html_without_dynamic_tags(bot,monkeypatch):
     assert "&lt;b&gt; &amp; title" in body and "a&amp;b" in body
     assert "href=" in body and "123/" in body
 
+
+
+def _soul_key(calls, prefix):
+    rows = calls[-1][1]["reply_markup"]["inline_keyboard"]
+    return next(b["callback_data"] for row in rows for b in row
+                if b.get("callback_data","").startswith(prefix))
+
+
+def test_soul_intent_does_not_post(bot,monkeypatch):
+    worker=Mock()
+    monkeypatch.setattr(tg.threading,"Thread",worker)
+    say(video={"file_id":"first"})
+    old=_soul_key(bot,"soul:choose:")
+    say(video={"file_id":"second"},caption="Seedance 2.5, девушка справа")
+    choose=_soul_key(bot,"soul:choose:")
+    post=_soul_key(bot,"post:")
+    click(old)
+    click(choose,9)
+    assert tg._pending["7"][3]=="second"
+    click(choose)
+    photo=_soul_key(bot,"soul:photo:")
+    assert not tg._pending and "Seedance" in bot[-1][1]["text"]
+    click(post)
+    assert not worker.called
+    click(photo)
+    click(photo)
+    try:
+        worker.return_value.start.assert_called_once()
+        assert worker.call_args.kwargs["target"] is tg.soul_video.process
+        assert worker.call_args.kwargs["args"][2:] == ("second","Seedance 2.5, девушка справа","photo")
+    finally:
+        tg.soul_video._busy.clear()
+
+
+def test_soul_independent_of_pinterest(bot,monkeypatch):
+    monkeypatch.setattr(tg,"dry_run",lambda:True)
+    say(video={"file_id":"x"})
+    click(_soul_key(bot,"soul:choose:"))
+    key=_soul_key(bot,"soul:reference:")
+    click(_soul_key(bot,"soul:cancel:"))
+    click(key)
+    assert "устарела" in bot[-1][1]["text"]
+    say("/soul")
+    assert "Codex" in bot[-1][1]["text"]
+    say(video={"file_id":"x","duration":61})
+    assert "60 секунд" in bot[-1][1]["text"] and "7" not in tg.soul_video._pending
+
+
+def test_soul_no_canned_response(bot,monkeypatch):
+    s=tg.soul_video
+    def login(*args):
+        raise s.Problem("login")
+    download=Mock()
+    monkeypatch.setattr(s,"download",download)
+    monkeypatch.setattr(s,"rpc",login)
+    s.process("7","7","file","caption","photo")
+    assert "вход" in bot[-1][1]["text"] and "<pre>" not in bot[-1][1]["text"]
+    download.assert_not_called()
+
+
+def test_soul_input_and_output(bot,monkeypatch):
+    s=tg.soul_video
+    jobs=[]
+    def rpc(data,timeout):
+        if data.get("status"):
+            return {"ready":True}
+        jobs.append(data)
+        return {"prompt_en":"Use @Image1. Hold for <2s.", "observation_ru":"Поворот", "sources_ru":"Фон задан."}
+    monkeypatch.setattr(s,"rpc",rpc)
+    monkeypatch.setattr(s,"download",lambda key:b"clip")
+    monkeypatch.setattr(s,"extract",lambda data:dict(sheets=["sheet"],speech="words",seconds=3))
+    s.process("7","7","private_id","только промпт","photo")
+    assert jobs==[dict(mode="photo",model="SOUL",caption="только промпт",sheets=["sheet"],speech="words",seconds=3)]
+    assert bot[-1][1]["text"]=="<pre>Use @Image1. Hold for &lt;2s.</pre>"
+    s.process("7","7","private_id","", "reference")
+    assert "не вернул" in bot[-1][1]["text"]
+
+
+def test_soul_reference_labels():
+    s=tg.soul_video
+    for model,image,video in (("Wan 3.0","Image 1","Video 1"),("SOUL","@Image1","@Video1"),
+                              ("Seedance 2.5","@Image 1","@Video 1"),("HappyWan","@Image1","@Video1")):
+        result=dict(prompt_en=f"Use {image} with {video}.",observation_ru="Поворот",sources_ru="Свет из ролика.")
+        assert video in s.render(result,"reference",model,"")
+        with pytest.raises(s.Problem):
+            s.render(result,"photo",model,"")
+    assert "Кого" in s.render({"question_ru":"Кого заменить?"},"photo","SOUL","")

@@ -25,6 +25,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(tg,"_pending",{})
     monkeypatch.setattr(crm,"forms",{})
     monkeypatch.setattr(voice,"_confirm",{})
+    monkeypatch.setattr(voice,"_edits",{})
     monkeypatch.setattr(voice,"_busy",set())
     monkeypatch.setattr(voice,"_executor", SimpleNamespace(submit=lambda f,*args:f(*args)))
     monkeypatch.setattr(voice,"_ready",False)
@@ -186,3 +187,80 @@ def test_slash(api):
     assert {"voice","reminders"}.issubset({c["command"] for c in api[-1][1]["commands"]})
     tg.handle({"message":{"chat":{"type":"private","id":42},"from":{"id":42},"text":"/voice"}})
     assert "Голосовое управление" in api[-1][1]["text"]
+
+
+@pytest.mark.parametrize("text,minutes,body",[
+    ("Напомни написать Даше завтра в 10",1140,"написать Даше"),
+    ("Напомни мне завтра написать Даше в десять утра.",1140,"написать Даше"),
+    ("Джарвис, напомни в 10:10 завтра написать Даше",1150,"написать Даше"),
+    ("Поставь мне напоминание позвонить в офис сегодня в 5 вечера",120,"позвонить в офис"),
+    ("Напомни через полчаса проверить видео",30,"проверить видео"),
+    ("Напомни проверить ролик через 20 минут",20,"проверить ролик"),
+    ("Напомни послезавтра в 18:30 проверить рекламу",3090,"проверить рекламу"),
+])
+def test_flexible_reminder(text,minutes,body):
+    now=dt.datetime(2026,1,1,15,tzinfo=crm.ZONE)
+    cmd,arg=voice.intent(text)
+    assert cmd=="remind"
+    assert voice.reminder(arg,now)==(now+dt.timedelta(minutes=minutes),body)
+
+
+@pytest.mark.parametrize("arg",[
+    "написать завтра в 10 или в 12", "позвонить завтра и послезавтра в 10",
+    "через минуту написать завтра в 10", "в 10 завтра", "позвонить завтра в 25",
+    "позвонить завтра в 10 30", "завтра в десять тридцать написать", "позвонить через 0 минут",
+    "завтра в 10:99 написать", "написать завтра в 10 или 12", "позвонить сегодня в 10"
+])
+def test_ambiguous_time(arg):
+    assert voice.reminder(arg,dt.datetime(2026,1,1,15,tzinfo=crm.ZONE)) is None
+
+
+def typed(text, **extra):
+    tg.handle({"message":{"chat":{"type":"private","id":42},"from":{"id":42},"text":text,**extra}})
+
+
+def test_correct_dictation(api):
+    note("Напомни написать даже завтра в десять.")
+    card=api[-1][1]
+    assert "написать Даше" in card["text"] and "Услышал «написать даже»" in card["text"]
+    assert "\n\n" in card["text"] and "10:00" in card["text"]
+    old=action(api)
+    click(card["reply_markup"]["inline_keyboard"][1][0]["callback_data"])
+    reply={"message_id":88,"text":api[-1][1]["text"]}
+    assert api[-1][1]["reply_markup"]["force_reply"]
+    typed("Написать Маше завтра в 11",reply_to_message=reply)
+    new=action(api)
+    assert "Маше" in api[-1][1]["text"] and "11:00" in api[-1][1]["text"] and new!=old
+    click(old)
+    with voice.database() as c:
+        assert not c.execute("SELECT * FROM voice_reminders").fetchone()
+    click(new)
+    typed("Написать Лене завтра в 12",reply_to_message=reply)
+    assert "устарел" in api[-1][1]["text"]
+    with voice.database() as c:
+        row,=c.execute("SELECT * FROM voice_reminders").fetchall()
+        assert row["body"]=="Написать Маше"
+
+
+def test_plain_text_is_scoped(api,monkeypatch):
+    text="Напомни написать даже завтра в 10"
+    monkeypatch.setattr(tg.support,"handle",lambda u:None)
+    tg.handle({"business_message":{"text":text}})
+    typed(text,forward_origin={"type":"user"})
+    typed(text,**{"from":{"id":73}})
+    typed(text,reply_to_message={"text":"Другое сообщение"})
+    assert not voice._confirm
+    typed(text)
+    assert action(api).startswith("voice:yes:")
+    assert "написать даже" in api[-1][1]["text"] and "Даше" not in api[-1][1]["text"]
+
+
+def test_correction_expires_and_is_bound_to_message(api,monkeypatch):
+    note("Напомни позвонить завтра в 10")
+    click(action(api).replace(":yes:",":edit:"))
+    prefix=api[-1][1]["text"]
+    typed("Позвонить завтра в 11",reply_to_message={"message_id":89,"text":prefix})
+    assert not voice._confirm
+    monkeypatch.setattr(voice.time,"monotonic",lambda:10**12)
+    typed("Позвонить завтра в 11",reply_to_message={"message_id":88,"text":prefix})
+    assert not voice._confirm

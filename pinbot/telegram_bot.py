@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db, crm, support, voice
+from . import db, crm, support, voice, soul_video
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -500,7 +500,7 @@ def diagnostics() -> dict:
     chat = owner()
     return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
-            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(),
+            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(), "soul": soul_video.diagnostics(),
             "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
@@ -525,21 +525,23 @@ def _settings(chat: str, message_id=None) -> None:
 
 
 def _video_prompt(vid, msg, chat):
-    if dry_run():
-        return send("Пробный режим. Видео не отправлено в Pinterest.", chat)
-    if vid.get("file_size", 0) > 20 * 1024 * 1024:
-        return send("Видео больше 20 МБ. Пришлите файл меньшего размера.", chat)
-    targets = tuple(a["id"] for a in _accounts())
-    if not targets:
-        return send("Сначала подключите аккаунт Pinterest.", chat)
-    name = vid.get("file_name") or f"Видео · {vid.get('duration', 0)} с"
     caption = msg.get("caption") or ""
     nonce = secrets.token_hex(8)
+    row = soul_video.offer(chat, vid, caption, nonce)
+    if vid.get("file_size", 0) > 20 * 1024 * 1024:
+        return send("Видео больше 20 МБ. Пришлите файл меньшего размера.", chat)
+    targets = () if dry_run() else tuple(a["id"] for a in _accounts())
+    if not targets:
+        if row:
+            return send("Видео получено. Могу разобрать его в Codex.", chat, reply_markup=_inline(row))
+        return send("Для разбора SOUL пришли видео до 60 секунд и 20 МБ.", chat)
+    name = vid.get("file_name") or f"Видео · {vid.get('duration', 0)} с"
     _pending[chat] = (nonce, time.monotonic(), targets, vid["file_id"], name, caption)
-    send(f"🎬 {name}\n{caption[:400]}\n\nОпубликовать сейчас?\n"
-         f"Аккаунты · {', '.join(targets)}\nРучная отправка не зависит от паузы расписания.\n"
+    send(f"🎬 {name}\n{caption[:400]}\n\nЧто сделать с видео?\n"
+         f"Pinterest · {', '.join(targets)}\nРучная отправка не зависит от паузы расписания.\n"
          "Подтверждение действует 10 минут.", chat,
-         reply_markup=_inline([("Опубликовать", "post:"+nonce), (B_CANCEL, "cancel:"+nonce)]))
+         reply_markup=_inline([("Опубликовать в Pinterest", "post:"+nonce), (B_CANCEL, "cancel:"+nonce)],
+                              *([row] if row else [])))
 
 
 def _callback(q):
@@ -556,6 +558,8 @@ def _callback(q):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
         return
+    if action == "soul":
+        return soul_video.click(chat, value, q["message"].get("message_id"))
     if action == "voice":
         return voice.click(chat, value, q.get("message", {}).get("message_id"))
     if action == "crm":
@@ -566,6 +570,7 @@ def _callback(q):
         pending = _pending.get(chat)
         if not pending or pending[0] != value:
             return send("Эта кнопка больше не активна.", chat)
+        soul_video.clear(chat)
         _, created, targets, file_id, name, caption = _pending.pop(chat)
         if action == "cancel":
             return send("Отправка отменена.", chat)
@@ -616,6 +621,7 @@ def _register_commands(chat=None):
                 "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
+                "soul":"Промпт по ролику через Codex",
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
@@ -642,12 +648,15 @@ def _command(chat, text, message_id=None, *, keep_input=False):
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
         voice.cancel(chat)
+        soul_video.clear(chat)
     if text.startswith("/"):
         parts = text[1:].split(maxsplit=1)
         if parts:
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            if cmd == "soul":
+                return send(soul_video.HELP,chat,parse_mode="HTML")
             if cmd == "voice":
                 return voice.help_screen(chat)
             if cmd == "reminders":
@@ -794,6 +803,8 @@ def handle(update: dict) -> None:
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
         return _video_prompt(vid, msg, chat)
+    if text and voice.text_reminder(chat, msg):
+        return
     if text.startswith("/") and crm.handle_link(chat,text):
         return
     if text.startswith("/start "):
