@@ -75,6 +75,7 @@ def status() -> dict:
         t = db.get_tokens(a)
         accs.append({"id": a, "publisher": "pinterest_api", "connected": bool(t),
                      "username": t["username"] if t else None})
+    from . import video_stats
     from .settings import ROOT
     try:
         head = (ROOT / ".git/HEAD").read_text().strip()
@@ -86,6 +87,7 @@ def status() -> dict:
             "composio_connect_key": (cpub.connect_key()[:3] + "…") if cpub.connect_key() else "missing",
             "composio_route": db.get_state("composio_route"),
             "composio_project_error": db.get_state("composio_project_error"),
+            "video_analytics": video_stats.report(),
             "pin_analytics": stats.report(), "stats_updated": db.get_state("stats_updated"), "stats_error": db.get_state("stats_error"),
             "telegram_bot": {"token": bool(env("TELEGRAM_BOT_TOKEN")), "owner_linked": bool(telegram_bot.owner()), "error": db.get_state("tg_error"), "bot": db.get_state("tg_me"), "last_message": db.get_state("tg_last_message"),
                              "claim_code_set": bool(env("TG_CLAIM_CODE")), **telegram_bot.diagnostics()},

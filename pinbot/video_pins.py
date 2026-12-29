@@ -52,7 +52,7 @@ def upload(acc: dict, path: Path) -> str:
     raise cp.ComposioError("Pinterest обрабатывает видео дольше 5 минут")
 
 
-def publish(acc: dict, path: Path, caption: str = "", *, fixed=False) -> str:
+def publish(acc: dict, path: Path, caption: str = "", *, fixed=False, label="") -> str:
     from . import composio_publisher as cp, texts
     if fixed:
         if not caption.strip() or len(caption)>800:
@@ -75,8 +75,10 @@ def publish(acc: dict, path: Path, caption: str = "", *, fixed=False) -> str:
     if not pin_id:
         raise cp.ComposioError(f"CREATE_PIN без id: {str(data)[:300]}")
     with db.conn() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS video_pins(id INTEGER PRIMARY KEY, account_id TEXT, file TEXT, "
-                  "pin_id TEXT, created_at REAL)")
+        from . import video_stats
+        video_stats.setup(c)
+        c.execute("INSERT OR REPLACE INTO video_info(account_id,pin_id,label,board) VALUES(?,?,?,?)",
+                  (acc["id"],str(pin_id),label[:90] or path.name,acc.get("board","")))
         c.execute("INSERT INTO video_pins(account_id,file,pin_id,created_at) VALUES(?,?,?,?)",
                   (acc["id"], path.name, str(pin_id), time.time()))
     return str(pin_id)

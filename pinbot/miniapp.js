@@ -9,7 +9,8 @@ const el = (tag, text, cls) => {
   if (cls) node.className = cls;
   return node;
 };
-let data, days = 7, limit = 10;
+let filmMode = new URLSearchParams(location.search).get('kind')==='video', dayOne=false;
+let data, days = filmMode ? 30 : 7, limit = 10;
 const fields = {clicks:'Клики по пинам', outbound:'Переходы по ссылке', saves:'Сохранения', ctr:'CTR переходов'};
 function sum(items, field) {
   const values = items.map(p => p[field]).filter(Number.isFinite);
@@ -19,9 +20,20 @@ function render() {
   const dates = Array.from({length:days},(_,i) =>
     new Date(Date.parse(data.today+'T00:00:00Z')-(days-i-1)*86400000).toISOString().slice(0,10));
   const account = $('account').value;
-  const pins = data.pins.filter(p => (!account || p.account_id === account) && p.time >= dates[0]);
+  const source = filmMode ? (data.videoPins||[]) : data.pins;
+  const cohort = source.filter(p => (!account || p.account_id === account) && p.time >= dates[0]);
+  const early=filmMode && dayOne;
+  const pins=early ? cohort.filter(p=>p.day1).map(p=>({...p,...p.day1})) : cohort;
+  for(const [id,on] of [['stillPins',!filmMode],['filmPins',filmMode],['allTime',!dayOne],['firstDay',dayOne]])
+    $(id).setAttribute('aria-pressed',String(on));
+  $('samplePick').hidden=$('sampleNote').hidden=$('filmSort').hidden=!filmMode;
+  $('sort').hidden=filmMode;
+  $('sampleNote').textContent=early
+    ? 'Первый замер через 24–27 часов после публикации есть у '+pins.length+' из '+cohort.length+' роликов. Более поздние данные сюда не попадают.'
+    : 'В сортировке по CTR и доле сохранений сначала идут видео от 100 показов. CTR — переходы по ссылке на 100 показов.';
+  $('periodNote').textContent='Отбор по дате публикации. '+(early?'':'Цифры накопительные. ')+'Прочерк — нет данных от Pinterest.';
   document.querySelectorAll('[data-days]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.days===days)));
-  $('count').textContent = 'Пины · '+fmt(pins.length);
+  $('count').textContent = (filmMode?'Видео · ':'Пины · ')+fmt(pins.length);
   $('impressions').textContent = fmt(sum(pins,'impressions'));
   $('coverage').textContent = 'Есть данные о показах для '+pins.filter(p=>p.impressions!=null).length+' из '+pins.length;
   const series = dates.map(d=>sum(pins.filter(p=>p.time.startsWith(d)), 'impressions'));
@@ -42,15 +54,22 @@ function render() {
   $('last').textContent = dayLabel(data.today);
   const pairs = pins.filter(p=>p.outbound!=null && p.impressions!=null);
   const base = sum(pairs,'impressions');
-  $('cards').replaceChildren(...Object.entries(fields).map(([field,label])=>{
+  const counters={...fields};
+  if(filmMode) {
+    if(sum(pins,'views')!=null) counters.views='Просмотры MRC';
+    if(sum(pins,'p95')!=null) counters.p95='Досмотрели до 95%';
+  }
+  $('cards').replaceChildren(...Object.entries(counters).map(([field,label])=>{
     const value = field==='ctr' ? (base ? fmt(+(sum(pairs,'outbound')*100/base).toFixed(2))+'%' : '—') : fmt(sum(pins,field));
     const box = el('div',null,'box');
     box.append(el('small',label),el('strong',value));
+    const n=field==='ctr'?pairs.length:pins.filter(p=>p[field]!=null).length;
+    if(filmMode && n>0 && n<pins.length) box.append(el('small','Данные по '+n+' из '+pins.length));
     return box;
   }));
-  const sort = $('sort').value;
+  const sort = $(filmMode?'filmSort':'sort').value;
   let rows = pins;
-  if (!['new','best'].includes(sort)) {
+  if (!filmMode && !['new','best'].includes(sort)) {
     const groups = new Map();
     for(const p of pins) {
       const key = p[sort] || 'Без названия';
@@ -60,7 +79,12 @@ function render() {
     rows = Array.from(groups,([title,ps])=>({title,group:'Пины · '+ps.length,
       impressions:sum(ps,'impressions'),saves:sum(ps,'saves'),clicks:sum(ps,'clicks'),outbound:sum(ps,'outbound')}));
   }
-  if (sort!=='new') rows.sort((a,b)=>(b.impressions??-1)-(a.impressions??-1));
+  if (sort!=='new') {
+    const key=filmMode?sort:'impressions';
+    const rate=key==='ctr'||key==='save_rate';
+    const score=p=>rate && (p.impressions??0)<100 ? -1 : (p[key]??-1);
+    rows.sort((a,b)=>score(b)-score(a)||(b.impressions??-1)-(a.impressions??-1));
+  }
   $('list').replaceChildren(...rows.slice(0,limit).map(p=>{
     const block=el('div',null,'card');
     const title=el(p.url?'a':'b',p.title || 'Без названия');
@@ -77,9 +101,18 @@ function render() {
       metrics.append(span);
     }
     block.append(el('small',p.group || p.account_id+' · '+dayLabel(p.time)+' '+p.time.slice(11)),title,metrics);
+    if(filmMode) {
+      const rateText=v=>v==null?'—':fmt(v)+'%';
+      const videoInfo=[];
+      if(p.views!=null) videoInfo.push('MRC · '+fmt(p.views));
+      if(p.p95!=null) videoInfo.push('До 95% · '+fmt(p.p95));
+      if(videoInfo.length) block.append(el('small',videoInfo.join('   ·   ')));
+      block.append(el('div','CTR '+rateText(p.ctr)+' · Доля сохранений '+rateText(p.save_rate),'rateLine'));
+      if(p.observed) block.append(el('small','Замер '+p.observed+((p.impressions??100)<100?' · Мало показов':'')));
+    }
     return block;
   }));
-  if(!rows.length) $('list').textContent='За этот период пинов нет.';
+  if(!rows.length) $('list').textContent=early && cohort.length?'Пока нет замеров через сутки. Открой накопительные данные.':filmMode?'В этом периоде нет видео от Джарвиса.':'За этот период пинов нет.';
   $('more').hidden=rows.length<=limit;
 }
 async function load() {
@@ -107,9 +140,13 @@ async function load() {
   } finally { $('reload').disabled=false; }
 }
 $('more').onclick=()=>{limit+=10;render();};
-$('account').onchange=$('sort').onchange=()=>{limit=10;render();};
+$('stillPins').onclick=()=>{filmMode=false;limit=10;render();};
+$('filmPins').onclick=()=>{filmMode=true;limit=10;render();};
+$('allTime').onclick=()=>{dayOne=false;limit=10;render();};
+$('firstDay').onclick=()=>{dayOne=true;if(days===1)days=7;limit=10;render();};
+$('filmSort').onchange=$('account').onchange=$('sort').onchange=()=>{limit=10;render();};
 
-document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{days=+b.dataset.days;limit=10;render();});
+document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{days=+b.dataset.days;if(days===1)dayOne=false;limit=10;render();});
 app?.ready();
 app?.expand();
 // Keep list gestures inside the Mini App. The Telegram title bar can still close it.
