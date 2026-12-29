@@ -66,7 +66,9 @@ def build() -> BackgroundScheduler:
     cfg = load_config()
     tz = cfg.get("timezone", "UTC")
     s = BackgroundScheduler(timezone=tz)
-    from . import crm, support, voice
+    from . import crm, support, voice, radar
+    s.add_job(radar.scan, IntervalTrigger(minutes=15), id="competitor_updates", max_instances=1,
+              coalesce=True, next_run_time=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=15))
     s.add_job(voice.tick, IntervalTrigger(seconds=15), id="personal_reminders", max_instances=1,
               coalesce=True, misfire_grace_time=30)
     s.add_job(support.purge, IntervalTrigger(minutes=1), id="support_expiry", max_instances=1,
