@@ -52,14 +52,22 @@ def upload(acc: dict, path: Path) -> str:
     raise cp.ComposioError("Pinterest обрабатывает видео дольше 5 минут")
 
 
-def publish(acc: dict, path: Path, caption: str = "") -> str:
+def publish(acc: dict, path: Path, caption: str = "", *, fixed=False) -> str:
     from . import composio_publisher as cp, texts
-    t = texts.hook_text("", acc)
-    title = (caption.strip().splitlines() or [""])[0][:100] or t.title[:100]
-    desc = ((caption.strip() + "\n\n") if caption.strip() else "") + t.description
+    if fixed:
+        if not caption.strip() or len(caption)>800:
+            raise ValueError("Invalid fixed video description")
+        title=caption.splitlines()[0][:100]
+        desc=caption
+    else:
+        t = texts.hook_text("", acc)
+        title = (caption.strip().splitlines() or [""])[0][:100] or t.title[:100]
+        desc = ((caption.strip() + "\n\n") if caption.strip() else "") + t.description
     media_id = upload(acc, path)
-    args = {"board_id": cp.board_id(acc), "title": title, "description": desc[:800], "alt_text": t.alt_text[:500],
+    args = {"board_id": cp.board_id(acc), "title": title, "description": desc[:800],
             "media_source": {"source_type": "video_id", "media_id": media_id, "cover_image_key_frame_time": 1}}
+    if not fixed:
+        args["alt_text"] = t.alt_text[:500]
     if acc.get("link"):
         args["link"] = acc["link"]
     data = cp._run(acc, "PINTEREST_CREATE_PIN", args)

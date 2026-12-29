@@ -280,3 +280,83 @@ def test_soul_reference_labels():
         with pytest.raises(s.Problem):
             s.render(result,"photo",model,"")
     assert "Кого" in s.render({"question_ru":"Кого заменить?"},"photo","SOUL","")
+
+
+@pytest.fixture
+def uploads(bot,monkeypatch):
+    monkeypatch.setattr(tg.video_upload,"_drafts",{})
+    accounts=[{"id":"adelneuro","board":"a"},{"id":"alice_neuro","board":"b"}]
+    monkeypatch.setattr(tg,"_accounts",lambda:accounts)
+    monkeypatch.setattr(tg,"_publish_video",Mock())
+    class Worker:
+        def __init__(self,target,args,daemon):
+            self.start=lambda:target(*args)
+    monkeypatch.setattr(tg.threading,"Thread",Worker)
+    say("/pinterest")
+    click(_soul_key(bot,"ui:upload"))
+    rows=bot[-1][1]["reply_markup"]["inline_keyboard"]
+    click(next(b["callback_data"] for row in rows for b in row if b["text"]=="alice_neuro"))
+    return bot
+
+
+def test_single_account_album(uploads):
+    for i in [1,2,2]:
+        say(video={"file_id":str(i),"file_unique_id":str(i)},media_group_id="album",caption="override")
+    assert len(tg.video_upload._drafts["7"].videos)==2
+    review=next(b["callback_data"] for _,item in uploads if "reply_markup" in item
+                for row in item["reply_markup"]["inline_keyboard"] for b in row
+                if b["text"]=="Проверить список")
+    click(review)
+    assert "alice_neuro · 2" in uploads[-1][1]["text"]
+    assert tg.video_upload.DESCRIPTION in uploads[-1][1]["text"]
+    post=_soul_key(uploads,"upload:")
+    click(post,who=9)
+    tg._publish_video.assert_not_called()
+    click(post)
+    click(post)
+    assert tg._publish_video.call_count==2
+    assert [c.args[0] for c in tg._publish_video.call_args_list]==["1","2"]
+    for c in tg._publish_video.call_args_list:
+        assert c.args[2]==tg.video_upload.DESCRIPTION and c.kwargs["fixed"]
+        assert [a["id"] for a in c.args[4]]==["alice_neuro"]
+
+
+def test_stale_batch_is_not_published(uploads):
+    say(document={"file_id":"f","mime_type":"video/mp4","file_name":"A & B.mp4"})
+    click(_soul_key(uploads,"upload:"))
+    first=_soul_key(uploads,"upload:")
+    say(video={"file_id":"f2"})
+    review=_soul_key(uploads,"upload:")
+    click(first)
+    click(review)
+    assert "2 видео" in uploads[-1][1]["text"] and "A &amp; B" in uploads[-1][1]["text"]
+    confirm=_soul_key(uploads,"upload:")
+    tg._accounts()[1]["board"]="changed"
+    click(confirm)
+    tg._publish_video.assert_not_called()
+
+
+def test_upload_size_and_cancel(uploads):
+    say(video={"file_id":"big","file_size":21*1024*1024})
+    assert not tg.video_upload._drafts["7"].videos
+    say(video={"file_id":"ok"})
+    click(_soul_key(uploads,"upload:"))
+    post=_soul_key(uploads,"upload:")
+    say("/cancel")
+    click(post)
+    tg._publish_video.assert_not_called()
+
+
+def test_fixed_description_reaches_pinterest_unchanged(bot,tmp_path,monkeypatch):
+    from pinbot import composio_publisher as cp, video_pins, texts
+    monkeypatch.setattr(texts,"hook_text",lambda *_:pytest.fail("Unexpected AI copy"))
+    monkeypatch.setattr(video_pins,"upload",lambda *_:"video")
+    monkeypatch.setattr(cp,"board_id",lambda *_:"target")
+    create=Mock(return_value={"id":"123"})
+    monkeypatch.setattr(cp,"_run",create)
+    video_pins.publish({"id":"alice_neuro","link":"https://example.org"},tmp_path/"v.mp4",
+                       tg.video_upload.DESCRIPTION,fixed=True)
+    args=create.call_args.args[2]
+    assert args["description"]==tg.video_upload.DESCRIPTION
+    assert args["title"]=="Как сделать? 👇🏽"
+    assert args["link"]=="https://example.org" and args["board_id"]=="target"
