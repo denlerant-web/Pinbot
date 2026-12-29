@@ -544,7 +544,7 @@ def _video_prompt(vid, msg, chat):
     targets = () if dry_run() else tuple(a["id"] for a in _accounts())
     if not targets:
         if row:
-            return send("Видео получено. Могу разобрать его в Codex.", chat, reply_markup=_inline(row))
+            return send("Видео получено. Для разбора выбери «Промпт SOUL».", chat, reply_markup=_inline(row))
         return send("Для разбора SOUL пришли видео до 60 секунд и 20 МБ.", chat)
     name = vid.get("file_name") or f"Видео · {vid.get('duration', 0)} с"
     _pending[chat] = (nonce, time.monotonic(), targets, vid["file_id"], name, caption)
@@ -640,9 +640,11 @@ def _register_commands(chat=None):
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
                 "videostats":"Статистика видеопинов",
-                "soul":"Промпт по ролику через Codex", "upload":"Загрузить видео в Pinterest",
+                "soul":"Промпт по ролику", "upload":"Загрузить видео в Pinterest",
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
+    if chat == owner():
+        commands["gemini"]="Подключить Gemini для рилсов"
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
     scope = {"type":"chat","chat_id":chat}
     try:
@@ -679,8 +681,19 @@ def _command(chat, text, message_id=None, *, keep_input=False):
                 return _video_report(chat,message_id)
             if cmd == "upload":
                 return video_upload.start(chat,message_id)
-            if cmd == "soul":
-                return send(soul_video.HELP,chat,parse_mode="HTML")
+            if cmd in ("soul","gemini"):
+                from . import gemini
+                primary=owner()
+                if cmd=="gemini" and primary!=chat:
+                    return send("Настройки доступны с основного аккаунта.",chat)
+                rows=[[main_button()]]
+                if primary==chat and dashboard_url().startswith("https://"):
+                    rows.insert(0,[{"text":"Настроить Gemini","web_app":{"url":dashboard_url()+"/gemini"}}])
+                status="Gemini 3.8 Flash подключена" if gemini.configured(primary) else "Gemini не подключена"
+                info=(soul_video.HELP if cmd=="soul" else
+                      "Для бесплатного доступа выбери проект Google AI Studio без оплаты. "
+                      "Ключ вводи только в форме. Не присылай его в чат.")
+                return _screen(chat,message_id,"<b>"+status+"</b>\n\n"+info,rows,parse_mode="HTML")
             if cmd == "voice":
                 return voice.help_screen(chat)
             if cmd == "reminders":

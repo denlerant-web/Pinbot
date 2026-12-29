@@ -15,7 +15,7 @@ import time
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 
-from . import motion, speech
+from . import motion, speech, gemini
 
 SOCKET = "/run/soul/codex.sock"
 LIMIT = 20 * 1024 * 1024
@@ -26,7 +26,7 @@ _last_error = ""
 HELP = ("<b>SOUL · Промпт по рилсу</b>\n\nПришли видео файлом или как видео до 60 секунд и 20 МБ. "
         "В подписи можно указать модель и пожелание, например «Seedance 2.5, заменить девушку слева».\n\n"
         "Нажми «Промпт SOUL» и выбери, что загрузишь в генератор. "
-        "Ролик разбирает Codex по кадрам и черновой расшифровке речи. Сам звук он не слышит.")
+        "Подключённая Gemini разбирает видео со звуком. Без неё Codex использует кадры и черновую расшифровку речи.")
 
 
 class Problem(Exception):
@@ -56,7 +56,9 @@ def diagnostics():
         state = str(exc) if str(exc) in ("busy","login") else "offline"
     except Exception:
         state = "offline"
-    return {"worker": state, "last_error": _last_error}
+    from . import telegram_bot as tg
+    return {"worker": state, "last_error": _last_error, "gemini":gemini.configured(tg.owner()),
+            "gemini_model":gemini.MODEL}
 
 
 def download(file_id):
@@ -193,20 +195,27 @@ def click(chat,value,mid):
         if pending and pending[0]==nonce:
             tg._pending.pop(chat)
         key=secrets.token_hex(8)
-        _pending[chat]=(key,*job[1:-1],"choose")
+        native=gemini.configured(owner)
+        _pending[chat]=(key,*job[1:-1],"gemini" if native else "choose")
+        notice=("Gemini получит ролик со звуком и подпись. Google может использовать материалы для улучшения продуктов. Выбирай только несекретные видео."
+                if native else "Codex получит кадры, подпись и черновую расшифровку речи. Для видео со звуком доступна настройка /gemini.")
         rows=tg._inline([("Только фото","soul:photo:"+key)],
                         [("Фото и ролик","soul:reference:"+key)],
                         [("Отмена","soul:cancel:"+key)])["inline_keyboard"]
         return tg._screen(chat,mid,
             f"<b>{model_for(job[4])} · Что загрузишь в генератор?</b>\n\n"
             "Только фото — опишу всю сцену словами.\nФото и ролик — задам, что перенести и сохранить.\n\n"
-            "<i>После выбора Codex получит кадры, подпись и черновую расшифровку речи. "
+            f"<i>{notice} "
             "Публикации в Pinterest не будет.</i>",rows,parse_mode="HTML")
-    if mode not in ("photo","reference","cancel") or job[-1]!="choose":
+    if mode not in ("photo","reference","cancel") or job[-1] not in ("choose","gemini"):
         return
     if mode=="cancel":
         clear(chat)
         return tg._screen(chat,mid,"Разбор отменён.",[[tg.main_button()]])
+    native=job[-1]=="gemini"
+    if native!=gemini.configured(owner):
+        clear(chat)
+        return tg.send(gemini.ERRORS["changed"],chat)
     with _lock:
         busy=bool(_busy)
         if not busy:
@@ -215,23 +224,24 @@ def click(chat,value,mid):
         return tg.send("Ещё разбираю предыдущий ролик. Нажми кнопку чуть позже.",chat)
     clear(chat)
     try:
-        tg._screen(chat,mid,"Проверяю Codex и готовлю кадры…",[[tg.main_button()]])
-        threading.Thread(target=process,args=(chat,owner,job[3],job[4],mode),daemon=True).start()
+        tg._screen(chat,mid,"Готовлю видео для Gemini…" if native else "Проверяю Codex и готовлю кадры…",[[tg.main_button()]])
+        args=(chat,owner,job[3],job[4],mode)
+        threading.Thread(target=process,args=args+(True,) if native else args,daemon=True).start()
     except Exception:
         with _lock:
             _busy.discard(chat)
         raise
 
 
-def process(chat,owner,file_id,caption,mode):
+def process(chat,owner,file_id,caption,mode,native=False):
     from . import telegram_bot as tg
     global _last_error
-    errors={
-        "login":"Для разбора нужен вход в Codex на сервере. Видео не отправлено.",
+    errors={**gemini.ERRORS,
+        "login":"Для Codex нужен вход на сервере. Можно подключить Gemini через /gemini. Видео не отправлено.",
         "busy":"Codex занят другим роликом. Попробуй позже.",
         "limit":"Пришли ролик до 60 секунд и 20 МБ.",
         "file":"Не смог прочитать видео. Пришли его в формате MP4.",
-        "format":"Codex не вернул готовый промпт по правилам SOUL. Пришли ролик повторно с уточнением.",
+        "format":"Сервис не вернул готовый промпт по правилам SOUL. Пришли ролик повторно с уточнением.",
         "offline":"Обработчик Codex пока недоступен. Попробуй позже.",
         "codex":"Codex не завершил разбор. Проверь вход и доступные лимиты."
     }
@@ -239,15 +249,25 @@ def process(chat,owner,file_id,caption,mode):
     try:
         if not owner or tg.workspace(chat)!=owner:
             return
-        if not rpc({"status": True},12).get("ready"):
-            raise Problem("offline")
-        stage="file"
-        content=extract(download(file_id))
-        if tg.workspace(chat)!=owner:
-            return
         model=model_for(caption)
-        stage="codex"
-        answer=rpc(dict(content,mode=mode,model=model,caption=caption),245)
+        if native:
+            if not gemini.configured(owner):
+                raise Problem("missing")
+            stage="file"
+            video=gemini.prepare(download(file_id))
+            if tg.workspace(chat)!=owner:
+                return
+            stage="provider"
+            answer=gemini.analyze(owner,video,mode,model,caption)
+        else:
+            if not rpc({"status": True},12).get("ready"):
+                raise Problem("offline")
+            stage="file"
+            content=extract(download(file_id))
+            if tg.workspace(chat)!=owner:
+                return
+            stage="codex"
+            answer=rpc(dict(content,mode=mode,model=model,caption=caption),245)
         stage="format"
         text=render(answer,mode,model,caption)
         _last_error=""
@@ -255,7 +275,7 @@ def process(chat,owner,file_id,caption,mode):
             tg.send(text,chat,parse_mode="HTML",protect_content=False)
         return
     except Exception as exc:
-        _last_error=str(exc) if isinstance(exc,Problem) and str(exc) in errors else stage
+        _last_error=str(exc) if isinstance(exc,(Problem,gemini.Failure)) and str(exc) in errors else stage
         if tg.workspace(chat)==owner:
             tg.send(errors[_last_error],chat)
     finally:

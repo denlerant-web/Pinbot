@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Джарвис · Gemini</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eeeff2;color:#1c1c22;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:500px;margin:auto;padding:calc(22px + env(safe-area-inset-top)) 18px 48px}
+header{color:#932b4a;font-size:12px;letter-spacing:2px;font-weight:700}h1{font-size:35px;font-weight:500;line-height:1.15;letter-spacing:-1.6px;margin:17px 0 7px}h2{font-size:19px;margin:0 0 8px}p{margin:9px 0;color:#52535d;font-size:14px}section{margin-top:16px;background:white;border-radius:26px;padding:20px}a{color:#932b4a;font-weight:600}label{display:flex;align-items:flex-start;gap:8px;font-size:14px;margin:15px 0}input[type=checkbox]{accent-color:#932b4a;width:19px;height:19px;flex-shrink:0;margin:1px}
+button,input[type=password]{width:100%;min-height:50px;border-radius:15px;padding:12px;font:inherit;border:1px solid #dddde2}
+button{color:white;background:#922947;border:0;font-weight:600}button:disabled{opacity:.5}#remove{background:#f9eaf0;color:#91264a;margin-top:12px}#status{border-left:3px solid #922947;padding-left:12px;font-weight:500;margin:16px 0;color:#25252b}#notice{color:#902748}small{display:block;color:#656570;margin:14px 0 4px}summary{cursor:pointer;color:#922947;padding:12px 0 0}input{min-width:0}button:focus-visible,input:focus-visible{outline:2px solid #932b4a}
+</style><script defer src="/mini/gemini.js"></script></head>
+<body><main><header>ДЖАРВИС · SOUL</header>
+<h1>Gemini 3.8 Flash</h1>
+<p>Разбор рилсов по видео и звуку. Подключение только для владельца.</p>
+<div id="status" role="status">Проверяю доступ…</div>
+<section id="settings" hidden>
+<h2>Ключ Google AI Studio</h2>
+<p>Создай отдельный ключ для Джарвиса в проекте <b>Free Tier</b> без оплаты. Ограничь его Gemini API.</p>
+<p><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Открыть Google AI Studio</a></p>
+<input id="key" type="password" aria-label="API-ключ Gemini" placeholder="Вставь API-ключ" autocomplete="off" autocapitalize="off" spellcheck="false">
+<label><input id="free" type="checkbox"><span>Проверил, что у проекта бесплатный тариф без платёжного аккаунта.</span></label>
+<button id="save" disabled>Проверить и подключить</button>
+<p id="notice" role="alert"></p>
+<button id="remove" hidden>Отключить и удалить ключ</button>
+<small>Проверка запрашивает доступ к модели без генерации. Бот не видит тариф. Расходы зависят от настроек проекта.</small>
+</section>
+<section><h2>Что получает Google</h2>
+<p>Только после выбора режима в «Промпт SOUL» Джарвис отправит Google сжатое видео со звуком, подпись и правила SOUL. На бесплатном тарифе Google может использовать материалы для улучшения продуктов. Выбирай только несекретные ролики.</p>
+<details><summary>Как хранится ключ</summary>
+<p>Ключ хранится в закрытом файле на сервере Джарвиса. Он не появится в сообщениях или в ответе формы. Оба твоих подключённых аккаунта смогут разбирать ролики. Отключение удаляет ключ с сервера. Отозвать его можно в Google AI Studio.</p></details></section>
+</main></body></html>
