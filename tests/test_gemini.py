@@ -36,6 +36,7 @@ def local(tmp_path,monkeypatch):
     monkeypatch.setattr(s,"_pending",{})
     monkeypatch.setattr(s,"_busy",set())
     monkeypatch.setattr(s,"_last_error","")
+    monkeypatch.setattr(g,"_last_setup",None)
     monkeypatch.setattr(g.httpx,"request",Mock(return_value=httpx.Response(200,json={
        "name":"models/"+g.MODEL,"supportedGenerationMethods":["generateContent"]})))
     return TestClient(server.mcp.streamable_http_app(streamable_http_path="/mcp",host="0.0.0.0"))
@@ -59,8 +60,45 @@ def test_private_form_and_credential_lifecycle(local):
     g.httpx.request.return_value=httpx.Response(403,text="error "+FAKE)
     res=local.post(path,json=dict(payload,key=FAKE+'x'),headers=headers())
     assert res.status_code==400 and FAKE not in res.text and g.credential("7")==FAKE
+    assert g.setup_status()=={"code":"access","http":403}
     assert not local.post(path,json={"action":"remove"},headers=headers()).json()["connected"]
+    assert g.setup_status() is None
     assert not g._file().exists()
+
+
+@pytest.mark.parametrize("status,reason,message,code",[
+    (400,"","User location is not supported for the API use.","region"),
+    (400,"API_KEY_INVALID","","key"),
+    (400,"unknown","Resource allocation error","check"),
+    (401,"","","key"),
+    (403,"FREE_TIER_VERIFICATION_REQUIRED","Your project has been denied access","verify"),
+    (403,"FREE_TIER_UNAVAILABLE","","free_unavailable"),
+    (403,"","Your API key was reported as leaked. Please use another API key.","leaked"),
+    (403,"API_KEY_HTTP_REFERRER_BLOCKED","","app"),
+    (403,"API_KEY_IP_ADDRESS_BLOCKED","","ip"),
+    (403,"API_KEY_SERVICE_BLOCKED","","service"),
+    (403,"SERVICE_DISABLED","","disabled"),
+    (403,"CONSUMER_SUSPENDED","","project"),
+    (403,"IAM_PERMISSION_DENIED","","permissions"),
+    (403,"BILLING_DISABLED","","billing"),
+    (403,{"unexpected":FAKE},"","access"),
+    (404,"","","model"),
+    (429,"","","quota"),
+    (503,"","","provider"),
+])
+def test_safe_connection_diagnostic(local,status,reason,message,code):
+    success=g.httpx.request.return_value
+    error={"message":message+" "+FAKE,"details":[None,{"reason":reason,"metadata":{"key":FAKE}}]}
+    g.httpx.request.return_value=httpx.Response(status,json={"error":error})
+    payload=dict(action="save",key=FAKE,free=True)
+    res=local.post("/mini/gemini",json=payload,headers=headers())
+    assert res.status_code==400 and FAKE not in res.text and not g._file().exists()
+    assert res.json()["diagnostic"]==g.setup_status()=={"code":code,"http":status}
+    assert res.json()["message"]==g.ERRORS[code]
+    assert g.httpx.request.call_count==1 and g.httpx.request.call_args.args==("GET",g.ENDPOINT)
+    g.httpx.request.return_value=success
+    assert local.post("/mini/gemini",json=payload,headers=headers()).json()["connected"]
+    assert g.setup_status() is None
 
 
 def test_gemini_media_and_rules(local):

@@ -58,7 +58,7 @@ def diagnostics():
         state = "offline"
     from . import telegram_bot as tg
     return {"worker": state, "last_error": _last_error, "gemini":gemini.configured(tg.owner()),
-            "gemini_model":gemini.MODEL}
+            "gemini_model":gemini.MODEL, "gemini_setup":gemini.setup_status()}
 
 
 def download(file_id):

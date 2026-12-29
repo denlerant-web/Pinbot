@@ -26,7 +26,11 @@ async function request(action) {
       headers:{'X-Telegram-Init-Data':raw,'Content-Type':'application/json'},body:JSON.stringify(params)});
     const result=await response.json();
     if(!response.ok){
-      el(action==='status'?'status':'notice').textContent=result.message||'Не удалось проверить доступ.';
+      const d=result.diagnostic;
+      const message=result.message||'Не удалось проверить доступ.';
+      const detail=d ? ' Новый ключ не сохранён. Поле очищено. ' +
+        (d.http ? 'HTTP '+d.http+' · ' : '') + d.code.toUpperCase() : '';
+      el(action==='status'?'status':'notice').textContent=message+detail;
       return;
     }
     el('status').textContent=result.message;
