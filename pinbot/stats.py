@@ -16,14 +16,14 @@ COUNTERS = tuple(FIELDS.values())
 _refreshing = threading.Lock()
 
 
-def _metrics(pin: dict) -> dict:
+def _metrics(pin: dict, fields=FIELDS) -> dict:
     # Composio wraps Pinterest metrics in nested time windows. Don't sum overlapping periods.
-    out = dict.fromkeys(COUNTERS)
+    out = dict.fromkeys(fields.values())
 
     def walk(node):
         if isinstance(node, dict):
             for key, value in node.items():
-                field = FIELDS.get(key.lower())
+                field = fields.get(key.lower())
                 if field and type(value) in (str, int, float):
                     if isinstance(value, str) and not value.isdecimal():
                         continue
@@ -68,32 +68,41 @@ def _pages(acc, board=None):
 
 
 def _account(acc):
+    from . import video_stats
     with db.conn() as c:
         targets = {str(r[0]): r[1] for r in c.execute(
             "SELECT pin_id,board FROM posts WHERE account_id=? AND status='posted' AND pin_id IS NOT NULL",
             (acc["id"],))}
-    found = {}
+        videos = video_stats.targets(c,acc)
+    all_targets={**targets,**{pid:meta[1] for pid,meta in videos.items()}}
+    found, films = {}, {}
 
     def collect(board=None):
         for p in _pages(acc, board):
             pid = str(p.get("id"))
-            if pid not in targets:
+            if pid not in all_targets:
                 continue
-            values = _metrics(p)
-            if any(v is not None for v in values.values()):
-                found[pid] = values
-            if len(found) == len(targets):
+            if pid in targets:
+                values=_metrics(p)
+                if any(v is not None for v in values.values()):
+                    found[pid]=values
+            if pid in videos:
+                values=_metrics(p,video_stats.FIELDS)
+                if any(v is not None for v in values.values()):
+                    prev=films.setdefault(pid,dict.fromkeys(video_stats.KEYS))
+                    prev.update({k:v for k,v in values.items() if v is not None})
+            if len(found)==len(targets) and len(films)==len(videos):
                 break
 
-    if targets:
+    if all_targets:
         try:
             collect()  # No board_id requests all visible pins owned by this profile.
         except cp.ComposioError:
-            if not any(targets.values()):
+            if not any(all_targets.values()):
                 raise
         # Some boards are omitted from the profile listing. Only look up cached board IDs.
         # cp.board_id can create boards and must never be used by analytics.
-        missing = {board for pid, board in targets.items() if pid not in found and board}
+        missing = {board for pid, board in all_targets.items() if pid not in found and pid not in films and board}
         for name in sorted(missing)[:20]:
             board = db.get_state(f"board_id:{acc['id']}:{name}")
             if board:
@@ -104,6 +113,7 @@ def _account(acc):
                     continue
     now = time.time()
     with db.conn() as c:
+        video_stats.store(c,acc["id"],videos,films,now)
         for pid, values in found.items():
             # Clear legacy placeholders once, retaining legitimate zeros on later partial responses.
             c.execute("""UPDATE metrics SET impressions=NULLIF(impressions,0),saves=NULLIF(saves,0),
@@ -118,7 +128,8 @@ def _account(acc):
                          updated_at=excluded.updated_at""",
                       (pid, *(values[k] for k in COUNTERS), now))
             c.execute("INSERT OR REPLACE INTO metric_sources VALUES(?, ?)", (pid, now))
-    return {"received": len(found), "published": len(targets)}
+    return ({"received": len(found), "published": len(targets)},
+            {"received": len(films), "published": len(videos)})
 
 
 def refresh() -> int:
@@ -127,20 +138,21 @@ def refresh() -> int:
     try:
         with db.conn() as c:
             _tables(c)
-        report = {}
+        report, film_report = {}, {}
         for acc in load_config()["accounts"]:
             if acc.get("composio_account"):
                 try:
-                    report[acc["id"]] = _account(acc)
+                    report[acc["id"]], film_report[acc["id"]] = _account(acc)
                 except Exception as exc:
-                    report[acc["id"]] = {"error": type(exc).__name__}
+                    report[acc["id"]] = film_report[acc["id"]] = {"error": type(exc).__name__}
         db.set_state("metrics_report", json.dumps(report))
+        db.set_state("video_metrics_report", json.dumps(film_report))
         if any("error" in row or (row["published"] and not row["received"]) for row in report.values()):
             db.set_state("stats_error", "Нет ответа с метриками для части аккаунтов")
             raise RuntimeError("Нет ответа с метриками для части аккаунтов")
         db.set_state("stats_error", "")
         db.set_state("stats_updated", time.time())
-        return sum(row["received"] for row in report.values())
+        return sum(row["received"] for row in (*report.values(),*film_report.values()))
     finally:
         _refreshing.release()
 

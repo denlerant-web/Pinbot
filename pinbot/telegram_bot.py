@@ -102,9 +102,19 @@ def _pin_rows():
     switch = (B_RESUME,"ui:resume") if paused else (B_PAUSE,"ui:pause")
     keys = _inline([(B_STATS,"ui:stats"), (B_POSTS,"ui:posts")],
                    [(B_PLAN,"ui:schedule"), switch],
-                   [("🎬 Загрузить видео","ui:upload")],
+                   [("🎬 Загрузить видео","ui:upload"), ("📊 Видео","vstats:30:all")],
                    [(B_SETTINGS,"ui:settings"), (B_HELP,"ui:help")])["inline_keyboard"]
     return keys + [[_dashboard_button()], [main_button()]]
+
+
+def _video_report(chat,mid=None,days=30,account="all"):
+    from . import video_stats
+    scopes=[("Все","all")]+[(a["id"],a["id"]) for a in _accounts() if len(a["id"].encode())<=50]
+    filters=[(("✓ " if k==account else "")+title,f"vstats:{days}:{k}") for title,k in scopes]
+    rows=_inline([(("✓ " if n==days else "")+f"{n} дней",f"vstats:{n}:{account}") for n in (7,30)],
+                 *[filters[i:i+3] for i in range(0,len(filters),3)])["inline_keyboard"]
+    rows+=[[mini_button("Открыть все видео","analytics&kind=video")],_pin_back()]
+    _screen(chat,mid,video_stats.text(days,None if account=="all" else account),rows,parse_mode="HTML")
 
 
 def _trend_menu(chat, message_id=None):
@@ -480,7 +490,7 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
         lines = []
         for acc in accounts:
             try:
-                pin = video_pins.publish(acc, path, caption, fixed=True) if fixed else video_pins.publish(acc, path, caption)
+                pin = video_pins.publish(acc, path, caption, fixed=fixed, label=name)
                 lines.append(f"✅ {acc['id']}: https://www.pinterest.com/pin/{pin}/")
             except Exception:
                 lines.append(f"❌ {acc['id']} · проверьте доску перед повтором")
@@ -559,6 +569,11 @@ def _callback(q):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
         return
+    if action == "vstats":
+        days, _, account = value.partition(":")
+        if days in ("7","30") and (account=="all" or account in [a["id"] for a in _accounts()]):
+            return _video_report(chat,q["message"].get("message_id"),int(days),account)
+        return
     if action == "upload":
         return video_upload.click(chat,value,q["message"].get("message_id"))
     if action == "soul":
@@ -624,6 +639,7 @@ def _register_commands(chat=None):
                 "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
+                "videostats":"Статистика видеопинов",
                 "soul":"Промпт по ролику через Codex", "upload":"Загрузить видео в Pinterest",
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
@@ -659,6 +675,8 @@ def _command(chat, text, message_id=None, *, keep_input=False):
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            if cmd == "videostats":
+                return _video_report(chat,message_id)
             if cmd == "upload":
                 return video_upload.start(chat,message_id)
             if cmd == "soul":
@@ -683,7 +701,7 @@ def _command(chat, text, message_id=None, *, keep_input=False):
     elif text in (B_PARTNERS, "Партнёры", "Партнеры", "/partners", crm.MENU, "/crm"):
         crm.home(chat)
     elif text in (B_STATS, "/stats"):
-        _screen(chat, message_id, stats_text(), [[_dashboard_button()], _pin_back()],parse_mode="HTML")
+        _screen(chat, message_id, stats_text(), [[_dashboard_button()], [{"text":"Статистика видео","callback_data":"vstats:30:all"}], _pin_back()],parse_mode="HTML")
     elif text in (B_POSTS, "/posts"):
         with db.conn() as c:
             pins = c.execute("SELECT title, account_id, created_at, pin_id FROM posts "

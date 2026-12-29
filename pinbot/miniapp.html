@@ -321,6 +321,9 @@ body[data-page=home] .logo{font-size:12px}
 #toast{bottom:calc(100px + env(safe-area-inset-bottom))}
 #overview .metric .number{font-size:clamp(29px,9vw,42px)}
 .hero b,.box strong{overflow-wrap:anywhere}
+#pinKind,#samplePick{margin-bottom:10px}#filmSort{max-width:54%;font-size:13px}#sampleNote{margin:8px 0 16px}
+#report .card .rateLine{font-size:13px;color:var(--brand);margin-top:5px;font-weight:600}
+#report .box small{white-space:normal}#report .box{min-width:0}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
 <script defer src="/mini/app.js"></script>
@@ -339,14 +342,17 @@ body[data-page=home] .logo{font-size:12px}
 </div>
 <div id="trendTabs" class="seg" hidden></div>
 <div id="report" hidden>
+<div class="seg" id="pinKind" aria-label="Тип публикации"><button id="stillPins">Фото</button><button id="filmPins">Видео</button></div>
 <div class="row filter"><select id="account" aria-label="Аккаунт"></select><div id="periods" aria-label="Дни публикации"><button data-days="1">1д</button><button data-days="7">7д</button><button data-days="30">30д</button></div></div>
+<div id="samplePick" class="seg" hidden><button id="allTime">Накопительно</button><button id="firstDay">Через сутки</button></div>
 <p class="note" id="alert" hidden>Обновление прошло с ошибкой. Часть данных могла устареть.</p>
 <section class="hero"><div class="row"><span>Показы</span><span id="count" class="badge"></span></div>
 <b id="impressions"></b><small id="coverage"></small><div class="spark" id="chart"></div>
 <div class="row"><small id="first"></small><small id="last"></small></div><div class="legend" id="legend" aria-live="polite">Показы по дате публикации пина</div></section>
 <div class="grid" id="cards"></div>
-<p class="note">Период отбирает пины по дате публикации. Цифры накопительные. Прочерк означает, что Pinterest ещё не передал данные.</p>
-<div class="row results"><h2>Результаты</h2><select id="sort" aria-label="Группировка"><option value="best">Топ пинов</option><option value="new">Новые пины</option><option value="board">Доски</option><option value="variant">A/B-тест</option><option value="format">Форматы</option></select></div>
+<p class="note" id="periodNote">Период отбирает пины по дате публикации. Цифры накопительные. Прочерк означает, что Pinterest ещё не передал данные.</p>
+<p class="note" id="sampleNote" hidden></p>
+<div class="row results"><h2>Результаты</h2><select id="filmSort" aria-label="Сортировка видео" hidden><option value="outbound">Переходы</option><option value="saves">Сохранения</option><option value="impressions">Показы</option><option value="views">Просмотры MRC</option><option value="ctr">CTR · 100+ показов</option><option value="save_rate">Доля сохр. · 100+</option><option value="new">Новые</option></select><select id="sort" aria-label="Группировка"><option value="best">Топ пинов</option><option value="new">Новые пины</option><option value="board">Доски</option><option value="variant">A/B-тест</option><option value="format">Форматы</option></select></div>
 <section id="list"></section><button hidden id="more">Показать ещё</button>
 <p class="note" id="updated"></p></div><div id="feed" hidden>
 <div id="filterbar">

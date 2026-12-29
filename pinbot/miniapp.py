@@ -47,6 +47,7 @@ def authorized(raw: str) -> bool:
 
 
 def snapshot():
+    from . import video_stats
     cfg = load_config()
     zone = ZoneInfo(cfg.get("timezone", "UTC"))
     now = dt.datetime.now(zone)
@@ -54,7 +55,7 @@ def snapshot():
     pins = [{k: row[k] for k in fields} for row in stats.rows(30)]
     updated = db.get_state("stats_updated")
     return {"accounts": [a["id"] for a in cfg["accounts"]], "mode": telegram_bot._mode(),
-            "today": now.date().isoformat(), "pins": pins, "timezone": zone.key,
+            "today": now.date().isoformat(), "pins": pins, "videoPins": video_stats.rows(30), "timezone": zone.key,
             "updated": dt.datetime.fromtimestamp(float(updated), zone).strftime("%d.%m %H:%M") if updated else None,
             "warning": bool(db.get_state("stats_error"))}
 
