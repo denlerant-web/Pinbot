@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from . import db, crm, support
+from . import db, crm, support, voice
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -500,7 +500,7 @@ def diagnostics() -> dict:
     chat = owner()
     return {"menu_version": 4, "mini_menu": db.get_state("tg_app_menu"),
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
-            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(),
+            "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(),
             "crm_enabled": True, "crm_error": db.get_state("crm_error"), "commands": db.get_state("tg_crm_commands"), "buttons": [[b["text"] for b in row] for row in _main_rows()],
             "awaiting_input": _waiting.get(chat), "send_error": db.get_state("tg_send_error"),
             "handler_error": db.get_state("tg_handler_error")}
@@ -556,6 +556,8 @@ def _callback(q):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
         return
+    if action == "voice":
+        return voice.click(chat, value, q.get("message", {}).get("message_id"))
     if action == "crm":
         return crm.click(chat, value, q.get("message", {}).get("message_id"))
     if action == "ui" and _waiting.get(chat) == "crm":
@@ -614,6 +616,7 @@ def _register_commands(chat=None):
                 "trends":"Тренды", "app":"Миниапп", "support":"Поддержка клиентов", **crm.COMMANDS, "stats":"Статистика Pinterest",
                 "posts":"Последние пины", "schedule":"Расписание",
                 "dashboard":"Дашборд Pinterest", "videos":"Видеоканалы", "settings":"Настройки",
+                "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
     scope = {"type":"chat","chat_id":chat}
@@ -631,18 +634,24 @@ def _register_commands(chat=None):
         db.set_state(state,type(exc).__name__)
 
 
-def _command(chat, text, message_id=None):
+def _command(chat, text, message_id=None, *, keep_input=False):
     if text in (crm.REPORT, "/summary"):
         return crm.summary(chat)
-    crm.clear(chat)
-    _waiting.pop(chat, None)
-    _pending.pop(chat, None)
+    if not keep_input:
+        crm.clear(chat)
+        _waiting.pop(chat, None)
+        _pending.pop(chat, None)
+        voice.cancel(chat)
     if text.startswith("/"):
         parts = text[1:].split(maxsplit=1)
         if parts:
             cmd, _, target = parts[0].lower().partition("@")
             if target and target != (db.get_state("tg_me") or "").lower():
                 return
+            if cmd == "voice":
+                return voice.help_screen(chat)
+            if cmd == "reminders":
+                return voice.reminders(chat)
             if cmd == "support":
                 return support.menu(chat, message_id)
             if cmd in crm.COMMANDS:
@@ -682,6 +691,7 @@ def _command(chat, text, message_id=None):
     elif text in (B_HELP, "/help"):
         _screen(chat, message_id,
                 "<b>Быстрые команды</b>\n/menu  Главное меню     /app  Миниапп\n\n"
+                "<b>Голос</b>\n/voice  Примеры     /reminders  Личные напоминания\n\n"
                 "<b>Поддержка</b>\n/support  Обращения и ответы\n\n"
                 "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
                 "/summary  Сводка     /tasks  Задачи\n/remind  Назначить напоминание\n\n"
@@ -752,6 +762,8 @@ def handle(update: dict) -> None:
     current = owner()
     if current and text.startswith("/start support_"):
         return support.pair(chat, text)
+    if msg.get("voice") and workspace(chat):
+        return voice.receive(chat, msg)
     if current and support.scope(chat):
         if support.photo_command(chat, msg):
             return
@@ -805,6 +817,7 @@ def handle(update: dict) -> None:
 
 def _loop() -> None:
     offset = 0
+    threading.Thread(target=voice.startup, daemon=True, name="voice-check").start()
     try:
         me = _call("getMe")
         db.set_state("tg_profile_app", "configured" if me.get("has_main_web_app") else "missing")
