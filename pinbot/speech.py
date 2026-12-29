@@ -52,7 +52,8 @@ def transcribe(data):
     if len(pcm) > (SECONDS+1) * 64000:
         raise ValueError("voice too long")
     parts = []
-    for line in _recognize(bytes(12800) + pcm + bytes(32000)).decode("utf-8").splitlines():
+    # Keep short commands audible to VAD without extending the final word.
+    for line in _recognize(bytes(6400) + pcm + bytes(25600)).decode("utf-8").splitlines():
         for word in json.loads(line):
             if not word.get("join"):
                 parts.append(" ")

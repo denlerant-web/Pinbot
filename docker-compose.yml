@@ -1,11 +1,25 @@
 services:
   pinbot:
+    depends_on: [soul]
     build: .
     restart: always
     env_file: .env
     volumes:
       - ./data:/app/data
+      - soul-ipc:/run/soul:ro
       - ./config.yaml:/app/config.yaml:ro
+  soul:
+    build: ./soul
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=160m
+    volumes:
+      - soul-ipc:/run/soul
+      - soul-auth:/home/node/.codex
   caddy:
     image: caddy:2
     restart: always
@@ -15,3 +29,5 @@ services:
       - caddy-data:/data
 volumes:
   caddy-data:
+  soul-ipc:
+  soul-auth:

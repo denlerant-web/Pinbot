@@ -12,9 +12,11 @@ int main(int argc, char **argv) {
     char err[512];
     tinyasr_models *model = tinyasr_load_file(argv[1], argv[2], err, sizeof err);
     if (!model) return 2;
-    tinyasr_file *file = tinyasr_file_new(model, "ru", 4, err, sizeof err);
+    tinyasr_file *file = tinyasr_file_new(model, "ru", 8, err, sizeof err);
     if (!file) return 3;
-    tinyasr_file_set_context(file, "Джарвис Пинтерест", "Сводка партнёры тренды", NULL, 0.9f);
+    tinyasr_file_set_context(file, "Джарвис",
+        "Пинтерест Пинтересту Пинтереста пины пинам партнёры партнёрам тренды промпт автопостинг",
+        "напомни завтра послезавтра сводка статистика расписание", 1.5f);
     float samples[16000];
     size_t n;
     while ((n = fread(samples, sizeof(float), 16000, stdin)) > 0) {

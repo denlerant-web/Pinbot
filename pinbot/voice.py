@@ -14,6 +14,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tinyasr")
 _lock = Lock()
 _busy = set()
 _confirm = {}
+_edits = {}
 _ready = False
 _error = None
 
@@ -21,7 +22,7 @@ HELP = ("<b>🎙 Голосовое управление</b>\n\n"
         "Пришли голосовое до 90 секунд прямо в этот чат. Можно начать с «Джарвис».\n\n"
         "<b>Обзор</b>\n«Статистика Пинтерест за неделю»\n«Покажи последние пины»\n"
         "«Открой тренды»\n«Покажи сводку по партнёрам»\n«Кому сегодня нужно написать?»\n\n"
-        "<b>Личное</b>\n«Напомни завтра в 12 написать Даше»\n"
+        "<b>Личное</b>\n«Напомни написать Даше завтра в 10»\n"
         "«Напомни через 15 минут проверить видео»\n«Мои напоминания»\n\n"
         "<b>Контент</b>\n«Напиши промпт для видео» и описание сцены.\n\n"
         "<i>Напоминания и пауза или запуск автопостинга требуют подтверждения. "
@@ -39,7 +40,7 @@ def startup():
 
 def diagnostics():
     return {"ready": _ready, "engine": "TinyASR", "language": "ru",
-            "max_seconds": speech.SECONDS, "error": _error}
+            "max_seconds": speech.SECONDS, "flexible_time": True, "error": _error}
 
 
 def help_screen(chat):
@@ -65,6 +66,7 @@ def receive(chat, msg):
             busy = False
             _busy.add(chat)
             _confirm.pop(chat, None)
+            _edits.pop(chat, None)
     if busy:
         return tg.send("Ещё распознаю предыдущее голосовое. Повтори после ответа.", chat)
     _executor.submit(_process, owner, chat, voice["file_id"])
@@ -89,15 +91,17 @@ def _process(owner, chat, file_id):
 
 
 # Match the entire utterance. An unsupported request is only a transcript.
+_PIN = r"(?:п[ие]нт[еи]р[еи]ст[аеу]?|пинтере[сз]|пинтерестом|pinterest|пятирест|по интерес)"
+_WEEK = r"(?: за (?:неделю|(?:последние )?(?:7|семь) дней))?"
 _READ = {
-    "stats": r"(?:статистик[ау]|аналитик[ау]|показатели)(?: по)?(?: пинтерест[ау]?| pinterest| по интерес| пинов)?(?: за (?:неделю|7 дней|семь дней|последние 7 дней))?",
-    "posts": r"(?:последние |мои )?(?:пины|публикации)",
-    "schedule": r"расписание(?: пинов| публикаций| пинтерест)?",
-    "pinterest": r"пинтерест|pinterest|пинтерест обзор",
-    "partners": r"(?:все |моих )?(?:партнеры|партнеров|контакты|срм|crm)",
-    "trends": r"(?:видео ?)?тр[еи]нды|популярные видео",
-    "tasks": r"(?:мои )?(?:задачи|дела)(?: по партнерам)?",
-    "summary": r"(?:сводк[ау]|отчет|задачи|дела)(?: по партнерам| за сегодня)? на сегодня|сводк[ау](?: по партнерам| за сегодня)?|кому(?: мне)?(?: сегодня)?(?: нужно| надо)? (?:написать|напомнить)(?: сегодня)?",
+    "stats": rf"(?:(?:статистик[ау]|аналитик[ау]|показатели)(?: (?:по |в )?(?:{_PIN}|пин(?:ов|ам|ы)|публикациям))?|{_PIN} (?:статистик[ау]|аналитик[ау])){_WEEK}",
+    "posts": r"(?:последние |мои )?(?:пины|публикации)|последние пина",
+    "schedule": rf"(?:(?:сейчас )?расписание|график)(?: (?:пинов|публикаций|постинга|{_PIN}))?",
+    "pinterest": rf"{_PIN}(?: обзор)?",
+    "partners": r"(?:все |всех |моих |список )?(?:партнеры|партнеров|контакты|контактов|срм|crm)",
+    "trends": r"(?:(?:новые|свежие|последние) )?(?:видео ?)?тр[еи]нды|популярные видео",
+    "tasks": r"(?:мои |все |список )?(?:задачи|дела|задач|дел)(?: по партнерам)?",
+    "summary": r"(?:сводк[ау]|отчет|задачи|дела)(?: по партнерам| за сегодня)? на сегодня|сводк[ау](?: по партнерам| за сегодня)?|кому(?: мне| я должен| я должна)?(?: сегодня)?(?: нужно| надо| стоит)? (?:написать|напомнить)(?: сегодня)?",
     "support": r"(?:поддержк[ау]|обращения)(?: клиентов)?",
     "menu": r"(?:главное )?меню|обзор",
     "app": r"мини ?(?:апп?|приложение)|дашборд",
@@ -110,7 +114,7 @@ _CHANGES = {
 }
 _PREFIX = r"^(?:эй[\s,]+)?(?:(?:джарвис|жарвис|jarvis)[\s,.:!–—-]+)?(?:пожалуйста[\s,]+)?"
 _PROMPT = re.compile(r"(?:(?:напиши|подготовь|создай|составь|сделай)(?: мне)? )?"
-                     r"(?:(?:видео ?)?промп?т)(?: для (?:видео|ролика|генерации видео|seedance|сиданс))?"
+                     r"(?:(?:видео ?)?промп?т|пром(?=,? для видео)),?(?: для (?:видео|ролика|генерации видео|seedance|сиданс))?"
                      r"(?:[\s.,:!—–-]+)(.{3,})", re.I)
 
 
@@ -118,14 +122,14 @@ def intent(text):
     raw = re.sub(_PREFIX, "", text.strip(), flags=re.I)
     if m := _PROMPT.fullmatch(raw):
         return "prompt", m[1].strip()
-    if m := re.fullmatch(r"напомни(?: мне)?[\s,]+(.+)", raw, re.I):
+    if m := re.fullmatch(r"(?:напомни(?: мне)?|поставь(?: мне)? напоминание|создай напоминание)[\s,.:!–—-]+(.+)", raw, re.I):
         return "remind", m[1]
     normal = " ".join(re.sub(r"[!.,?:;…—–-]+", " ", raw.casefold().replace("ё","е")).split())
     normal = normal.removesuffix(" пожалуйста")
     for cmd, pattern in _CHANGES.items():
         if re.fullmatch(pattern, normal):
             return cmd, ""
-    normal = re.sub(r"^(?:(?:покажи|показать|открой|открыть|дай|выведи|расскажи|пришли)(?: мне)? |какие у меня )(?:пожалуйста )?", "", normal)
+    normal = re.sub(r"^(?:(?:покажи|показать|открой|открыть|дай|выведи|сделай|расскажи|пришли|скинь)(?: мне)? |как(?:ие|ое|ая) (?:у меня )?)(?:пожалуйста )?", "", normal)
     for cmd, pattern in _READ.items():
         if re.fullmatch(pattern, normal):
             return cmd, ""
@@ -139,40 +143,75 @@ _NUM = {word:str(n) for n,word in enumerate(_NUMBERS)}
 _NUM.update(одну="1", две="2", тридцать="30", сорок="40", пятьдесят="50")
 
 
+_DAY = re.compile(r"\b(сегодня|завтра|послезавтра)\b", re.I)
+_CLOCK = re.compile(r"\bв\s+(?P<h>\d{1,2}|\w+)(?::(?P<m>\d\d))?(?![:\d])"
+                    r"(?: час(?:а|ов)?)?(?: (?P<period>утра|вечера|дня|ночи))?\b", re.I)
+_RELATIVE = re.compile(r"\bчерез\s+(?:(\w+)\s+)?(минуту|минуты|минут|час|часа|часов|день|дня|дней|полчаса)\b", re.I)
+_DELIMS = " .,!?;:—–-"
+
+
+def _body(raw, fields):
+    # Remove only recognized spans. Keep punctuation and names in the task intact.
+    parts, start = [], 0
+    for field in sorted(fields, key=lambda x:x.start()):
+        parts.append(raw[start:field.start()].strip(_DELIMS))
+        start = field.end()
+    parts.append(raw[start:].strip(_DELIMS))
+    task = " ".join(part for part in parts if part)
+    if (not task or not re.search(r"[^\W\d_]", task) or
+            re.match(r"\d|(?:один|два|три|тридцать|пятнадцать|или|и|не|кроме|до|после|примерно|через|в)\b",task,re.I)
+            or re.search(r"\b(?:не|или|и|а|через|около|до|после|к|примерно|вместо|раньше|позже)$",task,re.I)
+            or re.search(r"\b(?:через|сегодня|завтра|послезавтра|утра|вечера|ночи|часов|минут)\b|\d+:\d+",task,re.I)):
+        return None
+    return task
+
+
 def reminder(raw, now):
-    """Only explicit relative times or today/tomorrow plus an unambiguous clock time."""
-    raw = raw.strip(" .,!?")
-    relative = re.fullmatch(r"через\s+(?:(\w+)\s+)?(минуту|минуты|минут|час|часа|часов|день|дня|дней)[ ,]+(.+)", raw, re.I)
-    if relative:
-        value, unit, body = relative.groups()
-        value = (value or "").lower()
-        unit = unit.lower()
-        number = _NUM.get(value, value or ("1" if unit in ("минуту","час","день") else ""))
-        if number.isdecimal() and len(number) <= 5:
+    """Extract one explicit time, independent of where the task occurs."""
+    raw = re.sub(r"\bпосле завтра\b", "послезавтра", " ".join(raw.split()), flags=re.I)
+    raw = raw.strip(_DELIMS)
+    days = list(_DAY.finditer(raw))
+    clocks = [m for m in _CLOCK.finditer(raw)
+              if m["h"].isdecimal() or m["h"].lower() in _NUM]
+    relative = list(_RELATIVE.finditer(raw))
+    if len(relative)==1 and not days and not clocks:
+        match = relative[0]
+        task = _body(raw, [match])
+        if not task:
+            return None
+        value, unit = (s.lower() if s else "" for s in match.groups())
+        if unit=="полчаса" and not value:
+            minutes = 30
+        else:
+            number = _NUM.get(value, value or ("1" if unit in ("минуту","час","день") else ""))
+            if not number.isdecimal() or len(number)>5 or unit=="полчаса":
+                return None
             minutes = int(number) * (1 if unit.startswith("мин") else 60 if unit.startswith("час") else 1440)
-            if 1 <= minutes <= 43200:
-                return now + dt.timedelta(minutes=minutes), body
+        if 1 <= minutes <= 43200:
+            return now+dt.timedelta(minutes=minutes), task
         return None
-    match = re.fullmatch(r"(сегодня|завтра|послезавтра)[ ,]+в\s+(\w+)(?::(\d\d))?(?: часов| часа| час)?(?: (утра|вечера|дня|ночи))?[ ,]+(.+)", raw, re.I)
-    if not match:
+    if len(days)!=1 or len(clocks)!=1 or relative:
         return None
-    day, hour, minute, period, body = match.groups()
-    hour = _NUM.get(hour.lower(),hour)
-    if not hour.isdecimal() or len(hour)>2 or re.match(r"\d|один |два |три |тридцать |пятнадцать ", body, re.I):
+    day, clock = days[0], clocks[0]
+    if re.match(r"\s+(?:\d|тридцать|сорок|пятьдесят|пятнадцать|двадцать|или\b)",raw[clock.end():],re.I):
         return None
-    h, m = int(hour), int(minute or 0)
-    if period:
+    task = _body(raw, [day, clock])
+    if not task:
+        return None
+    hour = clock["h"].lower()
+    h, m = int(_NUM.get(hour,hour)), int(clock["m"] or 0)
+    if period:=clock["period"]:
         if not 1 <= h <= 12:
             return None
         h = h%12 + (12 if period.lower() in ("вечера","дня") else 0)
     if h>23 or m>59:
         return None
-    due = (now+dt.timedelta(days=("сегодня","завтра","послезавтра").index(day.lower()))).replace(
+    due = (now+dt.timedelta(days=("сегодня","завтра","послезавтра").index(day[0].lower()))).replace(
         hour=h, minute=m, second=0, microsecond=0)
-    return (due,body) if due>now else None
+    return (due,task) if due>now else None
 
 
-def route(chat, owner, text):
+def route(chat, owner, text, *, dictated=True):
     if not text:
         return tg.send("Не расслышал. Попробуй сказать чуть длиннее, например «Открой тренды».", chat)
     cmd, arg = intent(text)
@@ -187,18 +226,26 @@ def route(chat, owner, text):
         if cmd == "remind":
             parsed = reminder(arg, crm.now())
             if not parsed or not 1 <= len(parsed[1]) <= 400:
-                return tg.send("Не понял срок или задачу. Например, «Напомни завтра в 12 написать Даше» "
+                return tg.send("Не понял срок или задачу. Например, «Напомни написать Даше завтра в 10» "
                                "или «Напомни через 15 минут проверить видео». Время московское.", chat)
             when, body = parsed
             due = int(when.timestamp())
-            preview = f"<b>⏰ {crm.pretty(due)} мск</b>\n\n{escape(body)}"
+            # A Russian homophone in short dictated tasks. Suggest only in the isolated
+            # task, flag it visibly, and never change typed names or send a message.
+            note = ""
+            if dictated and body.casefold() in ("написать даже","написать даша"):
+                note = f"\n\n<i>Услышал «{escape(body)}». Проверь имя.</i>"
+                body = "написать Даше"
+            preview = f"<b>⏰ {crm.pretty(due)} мск</b>\n\n{escape(body)}{note}"
         else:
             preview = ("Приостановить" if cmd=="pause" else "Возобновить") + " автопостинг во всех аккаунтах Pinterest?"
         key = secrets.token_hex(8)
         with _lock:
             _confirm[chat] = (key, owner, time.monotonic()+300, cmd, due, body)
-        return tg.send(preview, chat, parse_mode="HTML", reply_markup=tg._inline(
-            [("Подтвердить","voice:yes:"+key),("Отмена","voice:no:"+key)]))
+        rows = [[("Подтвердить","voice:yes:"+key),("Отмена","voice:no:"+key)]]
+        if cmd == "remind":
+            rows.append([("Исправить время или текст","voice:edit:"+key)])
+        return tg.send(preview, chat, parse_mode="HTML", reply_markup=tg._inline(*rows))
     if cmd == "reminders":
         return reminders(chat)
     if cmd in _READ:
@@ -223,6 +270,40 @@ def database():
 def cancel(chat):
     with _lock:
         _confirm.pop(chat, None)
+        _edits.pop(chat, None)
+
+
+def text_reminder(chat, msg):
+    """Accept an explicit personal reminder or the scoped reply to our correction prompt."""
+    owner = tg.workspace(chat)
+    text = (msg.get("text") or "").strip()
+    if not owner or not text or str((msg.get("from") or {}).get("id")) != chat:
+        return False
+    if (msg.get("chat", {}).get("type") != "private" or str(msg["chat"].get("id")) != chat
+            or any(k in msg for k in ("business_connection_id", "sender_business_bot", "forward_origin",
+                                       "forward_date", "forward_from", "via_bot", "is_automatic_forward"))):
+        return False
+    origin = msg.get("reply_to_message") or {}
+    if origin.get("text", "").startswith("Поправь напоминание"):
+        with _lock:
+            edit = _edits.get(chat)
+            valid = edit and edit[:2] == (owner,origin.get("message_id")) and edit[2]>time.monotonic()
+            if valid:
+                _edits.pop(chat)
+        if not valid:
+            tg.send("Запрос устарел. Начни заново со слова «Напомни».", chat)
+            return True
+        if text.casefold() in ("/cancel","отмена"):
+            tg.send("Отменено.",chat)
+            return True
+        if intent(text)[0]!="remind":
+            text = "Напомни " + text
+    elif (origin or text.startswith("/") or chat in tg._waiting or chat in tg._pending
+          or intent(text)[0]!="remind"):
+        return False
+    cancel(chat)
+    route(chat,owner,text,dictated=False)
+    return True
 
 
 def click(chat, value, mid):
@@ -237,7 +318,7 @@ def click(chat, value, mid):
             c.execute("DELETE FROM voice_reminders WHERE id=? AND workspace=? AND chat=? AND lease=0",
                       (key,owner,chat))
         return reminders(chat, mid)
-    if action not in ("yes","no"):
+    if action not in ("yes","no","edit"):
         return
     with _lock:
         pending = _confirm.get(chat)
@@ -247,7 +328,15 @@ def click(chat, value, mid):
             _confirm.pop(chat)
     if not pending or time.monotonic() > pending[2]:
         message = "Кнопка устарела. Ничего не изменил."
-    elif action == "no":
+    elif action == "edit" and pending[3]=="remind":
+        prompt = tg._call("sendMessage", chat_id=chat, protect_content=True,
+                          text="Поправь напоминание — пришли задачу и срок целиком. "
+                               "Например, «Написать Даше завтра в 10».",
+                          reply_markup={"force_reply":True,"input_field_placeholder":"Что сделать и когда"})
+        with _lock:
+            _edits[chat] = (owner, prompt["message_id"], time.monotonic()+300)
+        return
+    elif action != "yes":
         message = "Отменено."
     else:
         cmd, due, body = pending[3:]
@@ -285,9 +374,10 @@ def tick():
     """Only deliver a confirmed reminder to its original, still authorized private chat."""
     now = int(time.time())
     with _lock:
-        for chat, pending in list(_confirm.items()):
-            if pending[2] <= time.monotonic():
-                _confirm.pop(chat)
+        for store in (_confirm, _edits):
+            for chat, pending in list(store.items()):
+                if pending[2] <= time.monotonic():
+                    store.pop(chat)
     with database() as c:
         c.execute("DELETE FROM voice_reminders WHERE due<?",(now-86400,))
         rows = c.execute("SELECT * FROM voice_reminders WHERE due<=? AND lease<=? ORDER BY due LIMIT 8",
