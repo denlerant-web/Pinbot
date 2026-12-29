@@ -9,9 +9,28 @@ const messages={
   waiting:['Вход уже начат','Заверши вход в первой открытой форме. Если код потерян, отмени вход и получи новый.'],
   expired:['Вход не завершён','Код истёк или OpenAI не подтвердил вход. Проверь разрешение на вход по коду устройства в ChatGPT и попробуй снова.'],
   forbidden:['Нужно открыть форму заново','Отправь /codex с основного аккаунта владельца в Telegram.'],
-  unavailable:['Нет ответа','Не удалось проверить вход. Попробуй проверить подключение ещё раз.'],
+  unavailable:['Нет связи с обработчиком','Нажми «Проверить подключение». Если ошибка повторится, открой /codex заново.'],
+  browser:['Форма потеряла связь с Джарвисом','Проверь подключение к интернету и запроси статус входа.'],
   busy:['Codex занят','Подожди немного и проверь подключение снова.']
 };
+function explain(reason) {
+  const issues={
+    timeout:'Сервер не дождался ответа при запросе кода.',
+    network:'Сервер Джарвиса не смог связаться со службой входа OpenAI.',
+    tls:'Сервер не смог проверить сертификат службы входа OpenAI.',
+    client:'Не удалось запустить клиент Codex на сервере.',
+    protocol:'Клиент Codex вернул неожиданный формат ответа.',
+    request:'Клиент Codex не смог получить код устройства.',
+    disabled:'Служба входа не поддерживает авторизацию по коду устройства.',
+    confirmation:'OpenAI не подтвердил вход. Проверь разрешение на вход по коду устройства в настройках безопасности ChatGPT.',
+    expired:'Время подтверждения истекло. Получи новый код.',
+    http_403:'Служба входа отказала серверу в выдаче кода (HTTP 403). Причина отказа не указана.',
+    http_429:'Слишком много попыток (HTTP 429). Подожди несколько минут перед повтором.'
+  };
+  if(Object.hasOwn(issues,reason)) return issues[reason];
+  if(/^http_[45][0-9]{2}$/.test(reason)) return 'Служба входа вернула HTTP '+reason.slice(5)+'. Код не выдан.';
+  return '';
+}
 function clearCode(){
   clearInterval(clock);
   el('code').textContent='';
@@ -23,15 +42,16 @@ function tick(){
   if(left<=0){clearCode(); request('status'); return;}
   el('timer').textContent='Осталось времени · '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
 }
-function render(state){
+function render(state,reason){
   clearTimeout(poll);
-  const retry=state==='busy' || state==='unavailable';
+  const error=state==='unavailable' && explain(reason);
+  const retry=!error && ['busy','unavailable','browser'].includes(state);
   if(state!=='pending' && !retry) clearCode();
   if(state==='pending' && !expires) state='waiting';
   const [title,description]=messages[state] || messages.unavailable;
-  el('title').textContent=title;
-  el('description').textContent=description;
-  el('start').hidden=!['idle','expired'].includes(state);
+  el('title').textContent=error?'Вход не завершён':title;
+  el('description').textContent=error||description;
+  el('start').hidden=!error && !['idle','expired'].includes(state);
   el('challenge').hidden=!expires;
   el('cancel').hidden=!expires && state!=='waiting';
   el('check').hidden=!retry && !['pending','waiting'].includes(state);
@@ -56,8 +76,8 @@ async function request(action){
       tick();
       clock=setInterval(tick,1000);
     }
-    render(action==='status' && expires && data.state==='idle'?'expired':data.state);
-  } catch {render('unavailable')}
+    render(action==='status' && expires && data.state==='idle'?'expired':data.state,data.reason);
+  } catch {render('browser')}
   finally {busy=false;buttons.forEach(b=>b.disabled=false)}
 }
 el('start').onclick=()=>request('start');

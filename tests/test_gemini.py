@@ -186,3 +186,19 @@ def test_device_scope(local,monkeypatch):
     rpc.side_effect=OSError(FAKE)
     assert post("status").json()=={"state":"unavailable"}
 
+
+
+@pytest.mark.parametrize("reason",["network","http_403","http_429","http_503","tls","disabled","expired","protocol","timeout"])
+def test_worker_failure_is_safe(local,monkeypatch,reason):
+    rpc=Mock(return_value={"state":"unavailable","reason":reason,"code":FAKE})
+    monkeypatch.setattr(s,"rpc",rpc)
+    h={**headers(),"X-Device-Action":"start"}
+    result=local.post("/mini/codex",headers=h)
+    assert result.status_code==503 and result.json()=={"state":"unavailable","reason":reason}
+    rpc.return_value["state"]="idle"
+    status=s.diagnostics()
+    assert status["login_error"]==reason and status["worker"]=="login" and FAKE not in str(status)
+    rpc.return_value["reason"]=FAKE
+    assert s.diagnostics()["login_error"] is None
+    assert FAKE not in local.post("/mini/codex",headers=h).text
+

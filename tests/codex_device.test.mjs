@@ -35,7 +35,7 @@ test('device grant only, no code replay, matching completion',async()=>{
 test('untrusted destinations and unexpected codes are never forwarded',async()=>{
   for(const item of [{verificationUrl:DEVICE_URL+'.example'},{userCode:'123!??'},{type:'apiKey'}]){
     const {login}=mock(item)
-    assert.deepEqual(await login.start(),{state:'unavailable'})
+    assert.deepEqual(await login.start(),{state:'unavailable',reason:'protocol'})
     assert.equal(login.pending(),false)
   }
 })
@@ -56,8 +56,27 @@ test('missing CLI or malformed response closes the session',async()=>{
     const result=login.start()
     if(action==='error') child.emit('error',new Error('unavailable'))
     else child.stdout.write('unexpected\n')
-    assert.deepEqual(await result,{state:'unavailable'})
+    assert.deepEqual(await result,{state:'unavailable',reason:action==='error'?'client':'protocol'})
     assert.equal(login.pending(),false)
+  }
+})
+
+
+test('retain safe reasons only, without returning provider details',async()=>{
+  for(const [msg,reason] of [
+    ['failed to request device code: device code request failed with status 403 Forbidden','http_403'],
+    ['device code request failed with status 429 Too Many Requests','http_429'],
+    ['device code login is not enabled for this Codex server','disabled'],
+    ['failed to request device code: error sending request for url','network'],
+    ['certificate verify failed','tls'],['unknown','request']
+  ]){
+    const {child,login}=mock()
+    const result=login.start()
+    child.stdout.write(JSON.stringify({id:2,error:{message:msg+' private info'}})+'\n')
+    assert.deepEqual(await result,{state:'unavailable',reason})
+    assert.equal(login.failure(),reason)
+    login.cancel()
+    assert.equal(login.failure(),null)
   }
 })
 

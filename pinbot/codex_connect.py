@@ -33,9 +33,14 @@ async def settings(request):
         result = await run_in_threadpool(soul_video.rpc, {"device":action}, 32)
     except soul_video.Problem as exc:
         return reply("busy" if str(exc)=="busy" else "unavailable",503)
+    except TimeoutError:
+        return reply("unavailable",503,reason="timeout")
     except (OSError,ValueError):
         return reply("unavailable",503)
     state = result.get("state")
+    reason = soul_video.device_reason(result)
+    if reason and state in ("idle","unavailable"):
+        return reply("unavailable",503,reason=reason)
     if state not in ("idle","pending","ready"):
         return reply("unavailable",503)
     if action=="start" and state=="pending" and "code" in result:
