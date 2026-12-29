@@ -360,3 +360,30 @@ def test_fixed_description_reaches_pinterest_unchanged(bot,tmp_path,monkeypatch)
     assert args["description"]==tg.video_upload.DESCRIPTION
     assert args["title"]=="Как сделать? 👇🏽"
     assert args["link"]=="https://example.org" and args["board_id"]=="target"
+
+
+@pytest.mark.parametrize("outcome",["ok","codex_timeout","codex_network","codex_limit","codex_access"])
+def test_soul_progress_replaced_with_result(bot,monkeypatch,outcome):
+    s=tg.soul_video
+    monkeypatch.setattr(s,"_last_error","")
+    monkeypatch.setattr(s,"download",lambda key:b"clip")
+    monkeypatch.setattr(s,"extract",lambda data:dict(sheets=["sheet"],speech="",seconds=3))
+    def rpc(data,timeout):
+        if data.get("status"):
+            return {"ready":True}
+        if data.get("device"):
+            return {"state":"ready"}
+        assert s.diagnostics()["progress"]["stage"]=="codex"
+        if outcome!="ok":
+            raise s.Problem(outcome)
+        return dict(prompt_en="Use @Image1.",observation_ru="Поворот",sources_ru="Фон")
+    monkeypatch.setattr(s,"rpc",rpc)
+    s.process("7","7","video","", "photo",mid=12)
+    edits=[d for method,d in bot if method=="editMessageText"]
+    assert len(edits)==4 and all(e["message_id"]==12 for e in edits)
+    assert [e["text"][:7] for e in edits[:3]]==["1 из 3 ","2 из 3 ","3 из 3 "]
+    assert ("<pre>" in edits[-1]["text"])==(outcome=="ok")
+    assert s.diagnostics()["progress"] is None
+    assert s._last_error==("" if outcome=="ok" else outcome)
+    assert not any(m=="sendMessage" for m,_ in bot)
+
