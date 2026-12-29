@@ -1,6 +1,7 @@
 // Private Unix socket. No bot secrets, host mounts or incoming network ports.
 import net from 'node:net'
 import {spawn} from 'node:child_process'
+import {deviceLogin} from './device.mjs'
 import {readFileSync, chmodSync, rmSync, mkdtempSync, writeFileSync} from 'node:fs'
 
 const socketPath = process.env.SOUL_SOCKET || '/run/soul/codex.sock'
@@ -17,14 +18,23 @@ const run = (args, cwd, input, timeout) => new Promise(resolve=>{
   child.stdin.on('error',()=>{})
   child.stdin.end(input)
 })
+const device=deviceLogin()
 let busy=false
 async function processJob(job) {
   if(busy) return {error:'busy'}
   busy=true
   let dir
   try {
+    if(job.device==='cancel') return device.cancel()
+    if(job.device && device.pending()) return {state:'pending'}
     dir=mkdtempSync('/tmp/soul-')
-    if(!await run(['login','status'],dir,'',8000)) return {error:'login'}
+    const signedIn=await run(['login','status'],dir,'',8000)
+    if(job.device==='status' || job.device==='start') {
+      if(signedIn) return {state:'ready'}
+      if(job.device==='start') return await device.start()
+      return {state:'idle'}
+    }
+    if(!signedIn) return {error:'login'}
     if(job.status===true) return {ready:true}
     const {mode, model, caption, speech, sheets, seconds}=job
     if(!['photo','reference'].includes(mode) || !['SOUL','HappyWan','Wan 3.0','Seedance 2.5'].includes(model)

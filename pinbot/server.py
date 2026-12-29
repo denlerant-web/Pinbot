@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
 
-from . import db, pinterest, scheduler, miniapp, trends, gemini
+from . import db, pinterest, scheduler, miniapp, trends, gemini, codex_connect
 from .pipeline import collect_all, run_once
 from .settings import api_base, dry_run, env, load_config
 
@@ -301,6 +301,9 @@ for path in ("/", "/mini", "/mini/"):
 mcp.custom_route("/mini/gemini", methods=["GET"])(gemini.page)
 mcp.custom_route("/mini/gemini.js", methods=["GET"])(gemini.page)
 mcp.custom_route("/mini/gemini", methods=["POST"])(gemini.settings)
+mcp.custom_route("/mini/codex", methods=["GET"])(codex_connect.page)
+mcp.custom_route("/mini/codex.js", methods=["GET"])(codex_connect.page)
+mcp.custom_route("/mini/codex", methods=["POST"])(codex_connect.settings)
 mcp.custom_route("/mini/partners", methods=["POST"])(miniapp.partners)
 mcp.custom_route("/mini/overview", methods=["POST"])(miniapp.overview)
 mcp.custom_route("/mini/app.js", methods=["GET"])(miniapp.script)

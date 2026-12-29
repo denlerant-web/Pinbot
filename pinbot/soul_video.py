@@ -237,7 +237,7 @@ def process(chat,owner,file_id,caption,mode,native=False):
     from . import telegram_bot as tg
     global _last_error
     errors={**gemini.ERRORS,
-        "login":"Для Codex нужен вход на сервере. Можно подключить Gemini через /gemini. Видео не отправлено.",
+        "login":"Для Codex нужен вход. Открой /codex с основного аккаунта. Видео не отправлено.",
         "busy":"Codex занят другим роликом. Попробуй позже.",
         "limit":"Пришли ролик до 60 секунд и 20 МБ.",
         "file":"Не смог прочитать видео. Пришли его в формате MP4.",
