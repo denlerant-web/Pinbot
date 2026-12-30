@@ -1,5 +1,6 @@
 """Offline Shorts integration. No network or personal data."""
 
+import datetime as dt
 import json
 import time
 from types import SimpleNamespace
@@ -112,9 +113,13 @@ def rows():
         return [dict(r) for r in c.execute("SELECT * FROM yt_jobs ORDER BY due")]
 
 
-def due():
+def due(*, next_day=False):
     with queue.database() as c:
-        c.execute("UPDATE yt_jobs SET due=? WHERE state='queued'", (int(time.time()) - 5,))
+        if next_day:
+            c.execute(
+                "UPDATE yt_jobs SET due=due-86400,changed=changed-86400 WHERE state IN ('done','uncertain')"
+            )
+        c.execute("UPDATE yt_jobs SET due=? WHERE state='queued'", (int(time.time()),))
 
 
 def test_link_and_access(bot, monkeypatch):
@@ -137,7 +142,7 @@ def test_link_and_access(bot, monkeypatch):
     click("bind:bad")
     assert not queue.status("42")["connected"]
     click(confirm)
-    assert queue.status("42")["connected"] and "12:00" in bot[-1]["text"]
+    assert queue.status("42")["connected"] and "Пн 20:00" in bot[-1]["text"]
     assert LINK["ca"] not in json.dumps(queue.status("42"))
 
 
@@ -147,7 +152,9 @@ def test_preview_nonce_cancel_and_schedule(bot):
     say("26:00")
     assert tg._waiting["42"] == "yt_slots"
     say("21:30, 09:00 09:00")
-    assert queue.settings("42")["slots"] == "09:00 21:30"
+    assert tg._waiting["42"] == "yt_slots"
+    say("21:30")
+    assert queue.settings("42")["slots"] == "|".join(["21:30"] * 7)
     click("new")
     for change in (
         {"width": 2000},
@@ -202,6 +209,9 @@ def test_send_pause_and_dedupe(bot, monkeypatch):
     add(bot, dict(MEDIA, file_unique_id="different"))
     due()
     queue.tick()
+    assert rows()[-1]["state"] == "queued" and rows()[-1]["due"] > time.time()
+    due(next_day=True)
+    queue.tick()
     assert (
         yt.upload.call_count == yt.upload_file.call_count == 1
         and queue.status("42")["error"] == "duplicate"
@@ -218,7 +228,7 @@ def test_recover_timeout_and_channel_change(bot):
     assert rows()[0]["state"] == "uncertain" and yt.upload.call_count == 1
     assert "do not expose" not in bot[-1]["text"]
     add(bot, dict(MEDIA, file_unique_id="second"))
-    due()
+    due(next_day=True)
     yt.channel.return_value = ("wrong", "Another")
     queue.tick()
     assert yt.upload.call_count == 1 and yt.upload_file.call_count == 1
@@ -352,3 +362,80 @@ def test_caption_and_route_change(bot, monkeypatch):
     assert not shorts._drafts
     click(old)
     assert not rows()
+
+
+def test_week_migration_and_order(bot):
+    bind()
+    with queue.database() as c:
+        c.execute("UPDATE yt_settings SET slots='12:00'")
+    assert queue.status("42")["connected"] and queue.status("42")["daily_limit"] == 1
+    cfg = queue.settings("42")
+    assert cfg["slots"] == queue.WEEK and cfg["ca"] == LINK["ca"]
+    monday = dt.date(2027, 1, 4)
+    now = queue.crm.stamp(monday, 19, 58)
+    with queue.database() as c:
+        times = queue.plan(c, cfg, 8, now)
+        assert times == [
+            queue.crm.stamp(monday + dt.timedelta(days=i), hour)
+            for i, hour in enumerate([20, 19, 20, 19, 18, 19, 19, 20])
+        ]
+        assert queue.plan(c, cfg, 1, times[0] + 1) == times[1:2]
+    click("slots")
+    say("15:00 15:30 17:00 18:00 17:00 19:00 20:00")
+    assert queue.settings("42")["slots"] == "15:00|15:30|17:00|18:00|17:00|19:00|20:00"
+
+
+def test_changing_schedule_preserves_one_per_day(bot, monkeypatch):
+    monday = dt.date(2027, 1, 4)
+    fake = SimpleNamespace(time=lambda: queue.crm.stamp(monday, 12))
+    monkeypatch.setattr(queue, "time", fake)
+    monkeypatch.setattr(shorts, "time", fake)
+    bind()
+    add(bot)
+    click("slots")
+    say("21:00")
+    add(bot, dict(MEDIA, file_unique_id="other"))
+    assert [r["due"] for r in rows()] == [
+        queue.crm.stamp(monday, 20),
+        queue.crm.stamp(monday + dt.timedelta(days=1), 21),
+    ]
+
+
+@pytest.mark.parametrize("title", ["", "Моя фотосессия"])
+def test_default_description_sent_to_provider(bot, title):
+    bind()
+    click("new")
+    say(video=MEDIA, caption=title)
+    click(key(bot, "review"))
+    assert "@soulneuro_ai" in bot[-1]["text"] and "Как повторить" in bot[-1]["text"]
+    click(key(bot, "confirm"))
+    assert rows()[0]["description"] == queue.DEFAULT_DESCRIPTION
+    due()
+    queue.tick()
+    assert yt.upload.call_args.args[2]["description"] == queue.DEFAULT_DESCRIPTION
+
+
+def test_description_editor_and_batch_preview(bot):
+    bind()
+    click("description")
+    click("editdesc")
+    say("<bad>")
+    assert tg._waiting["42"] == "yt_description"
+    say("Переходи в @soulneuro_ai & пробуй #SHORTS")
+    click("new")
+    say(video=MEDIA)
+    say(video=dict(MEDIA, file_unique_id="next"), caption="Видео\nСвой текст")
+    click(key(bot, "review"))
+    click(key(bot, "desc0"))
+    assert "&amp;" in bot[-1]["text"]
+    click(key(bot, "desc1"))
+    assert "Свой текст" in bot[-1]["text"]
+    click(key(bot, "review"))
+    click(key(bot, "confirm"))
+    click("editdesc")
+    say("Будущий шаблон")
+    assert queue.settings("42")["template"] == "Будущий шаблон\n\n#Shorts"
+    assert [r["description"] for r in rows()] == [
+        "Переходи в @soulneuro_ai & пробуй #SHORTS",
+        "Свой текст\n\n#Shorts",
+    ]

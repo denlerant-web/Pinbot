@@ -63,12 +63,13 @@ def home(chat, mid=None, notice=""):
             status = "Тестовый режим · отправка отключена"
         text = (
             label(cfg) + f"\n{status}  •  <b>{counts.get('queued', 0)}</b> в очереди\n\n"
-            f"<b>Ежедневно · мск</b>\n{'  ·  '.join(cfg['slots'].split())}\n\n"
-            "<i>Каждый ролик займёт одно свободное время.</i>"
+            f"<b>Один ролик в день · мск</b>\n{schedule_text(cfg)}\n\n"
+            "<i>Если под видео нет описания, добавлю текст из шаблона.</i>"
         )
         rows = [
             [button("＋ Добавить видео", "new")],
             [button("Очередь", "jobs:0"), button("Расписание", "slots")],
+            [button("Описание Shorts", "description")],
             [
                 button("▶ Возобновить", "resume") if cfg["paused"] else button("Ⅱ Пауза", "pause"),
                 button("Сменить канал", "auth"),
@@ -140,18 +141,61 @@ def connect(chat, check, cfg):
     threading.Thread(target=run, daemon=True).start()
 
 
+def schedule_text(cfg):
+    pairs = queue.week_text(cfg["slots"]).split("  ·  ")
+    return "\n".join("    ".join(pairs[i : i + 2]) for i in range(0, 7, 2))
+
+
+def describe(text):
+    text = text.strip()
+    if not re.search(r"(?<!\w)#shorts\b", text, re.IGNORECASE):
+        text += "\n\n#Shorts"
+    return text
+
+
+def visible(text):
+    # Keep even ampersand-heavy captions within Telegram's HTML message limit.
+    safe = escape(text, quote=False)
+    return safe if len(safe) < 2550 else escape(text.replace("&", "＆"), quote=False)
+
+
+def save_description(chat, text):
+    from . import telegram_bot as tg
+
+    if chat != tg.owner():
+        return
+    cfg = queue.settings(chat)
+    if not cfg["channel"]:
+        return home(chat)
+    if not text.strip() or len(text) > 1200 or "<" in text or ">" in text:
+        return screen(chat, None, "Пришли текст до 1200 символов без знаков &lt; и &gt;.")
+    with queue.database() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO yt_templates(owner,channel,description) VALUES(?,?,?)",
+            (chat, cfg["channel"], describe(text)),
+        )
+    tg._waiting.pop(chat, None)
+    home(chat, notice="✓ Шаблон сохранён для новых роликов.")
+
+
 def slots(chat, text):
     from . import telegram_bot as tg
 
     if chat != tg.owner():
         return
     values = text.replace(",", " ").split()
-    if not 1 <= len(values) <= 12 or not all(
+    if len(values) not in (1, 7) or not all(
         re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", x) for x in values
     ):
-        return screen(chat, None, "Укажи от 1 до 12 времён по Москве, например <code>10:00 18:30</code>.")
+        return screen(
+            chat,
+            None,
+            "Укажи одно время на все дни или семь значений с понедельника по воскресенье. Формат <code>19:00</code>.",
+        )
+    if len(values) == 1:
+        values *= 7
     with queue.database() as c:
-        c.execute("UPDATE yt_settings SET slots=? WHERE owner=?", (" ".join(sorted(set(values))), chat))
+        c.execute("UPDATE yt_settings SET slots=? WHERE owner=?", ("|".join(values), chat))
     tg._waiting.pop(chat, None)
     home(chat, notice="✓ Расписание для новых видео сохранено.")
 
@@ -212,9 +256,10 @@ def receive(chat, vid, msg):
     first, _, body = caption.partition("\n")
     filename = re.sub(r"(?i)\.mp4$", "", vid.get("file_name", "")).replace("<", "").replace(">", "")
     title = (first.strip() or " ".join(filename.split()) or "SOUL · Shorts")[:100]
-    description = caption if len(first) > 100 else body.strip()
-    if "#shorts" not in description.lower():
-        description = (description + "\n\n#Shorts").strip()
+    description = describe(body.strip() or draft["template"])
+    if len(first) > 100:
+        # A long caption is already a description. Keep the whole text in it.
+        description = describe(caption)
     draft["items"].append({"key": key, "file": vid["file_id"], "title": title, "description": description})
     draft.pop("times", None)
     draft["nonce"] = secrets.token_hex(6)
@@ -228,11 +273,16 @@ def review(chat, mid, cfg, draft):
     nonce = secrets.token_hex(6)
     draft.update(nonce=nonce, slots=cfg["slots"])
     privacy = yt.PRIVACY[draft["privacy"]]
-    lines = [label(cfg), f"Видимость · <b>{privacy}</b>", "", "<b>Расписание · мск</b>"]
+    lines = [label(cfg), f"Видимость · <b>{privacy}</b>", "", "<b>Один ролик в день · мск</b>"]
     for when, item in zip(draft["times"], draft["items"]):
         lines.append(f"{queue.stamp(when)}  —  {escape(item['title'], quote=False)}")
     if cfg["paused"]:
         lines.append("\n⏸ Канал на паузе")
+    descriptions = {item["description"] for item in draft["items"]}
+    if len(descriptions) == 1 and len(next(iter(descriptions))) <= 550:
+        lines.extend(["\n<b>Описание</b>", visible(next(iter(descriptions)))])
+    else:
+        lines.append("\n<i>Проверь описания перед подтверждением.</i>")
     lines.append(
         "\nВидео будут переданы через Composio в YouTube. Проверь права на материалы и настройки аудитории в Studio."
     )
@@ -241,6 +291,7 @@ def review(chat, mid, cfg, draft):
             button(("✓ " if p == draft["privacy"] else "") + name, f"{p}:{nonce}")
             for p, name in yt.PRIVACY.items()
         ],
+        [button("Проверить описания", "desc0:" + nonce)],
         [button("В очередь · " + privacy, "confirm:" + nonce)],
         [button("Убрать последний", "undo:" + nonce), button("Отмена", "home")],
     ]
@@ -288,7 +339,7 @@ def click(chat, value, mid):
         return
     action, _, arg = value.partition(":")
     cfg = queue.settings(chat)
-    if action not in (*yt.PRIVACY, "confirm", "review", "undo"):
+    if action not in (*yt.PRIVACY, "confirm", "review", "undo") and not re.fullmatch("desc[0-9]", action):
         clear(chat)
     try:
         if action in ("auth", "check"):
@@ -309,6 +360,7 @@ def click(chat, value, mid):
                 "ca": cfg["ca"],
                 "items": [],
                 "privacy": "private",
+                "template": cfg["template"],
                 "expires": time.time() + 1800,
                 "nonce": secrets.token_hex(6),
             }
@@ -317,18 +369,38 @@ def click(chat, value, mid):
                 mid,
                 label(cfg) + "\n\nПришли до 10 видео по одному или альбомом. "
                 "Вертикальные или квадратные MP4 до 3 минут и 20 МБ каждый.\n\n"
-                "<b>Подпись к видео</b>\nПервая строка — название, остальные — описание. "
-                "Без подписи возьму имя файла или «SOUL · Shorts».\n\n"
+                "<b>Подпись к видео</b>\nПервая строка до 100 символов — название, остальные — описание. "
+                "Если первая строка длиннее, сохраню всю подпись в описании. "
+                "Без названия возьму имя файла или «SOUL · Shorts». Если описания нет, подставлю шаблон.\n\n"
                 "<i>Черновик хранится 30 минут. Подтверди расписание перед отправкой.</i>",
+            )
+        if action == "description":
+            return screen(
+                chat,
+                mid,
+                "<b>Описание по умолчанию</b>\n\n"
+                + visible(cfg["template"])
+                + "\n\n<i>Для своего описания напиши его со второй строки подписи к ролику. Видео в очереди сохранят свой текст.</i>",
+                [[button("Изменить шаблон", "editdesc")], [button("‹ YouTube", "home")]],
+            )
+        if action == "editdesc":
+            tg._waiting[chat] = "yt_description"
+            return screen(
+                chat,
+                mid,
+                "Пришли новое описание одним сообщением до 1200 символов. Добавлю #Shorts, если его нет.",
             )
         if action == "slots":
             tg._waiting[chat] = "yt_slots"
             return screen(
                 chat,
                 mid,
-                "<b>Когда выпускать Shorts?</b>\n\nСейчас · "
-                + cfg["slots"]
-                + "\nПришли часы по Москве одним сообщением, например <code>09:00 13:30 20:00</code>. "
+                "<b>Один ролик в день · мск</b>\n\n"
+                + schedule_text(cfg)
+                + "\n\nПришли одно время на всю неделю или семь значений с понедельника по воскресенье.\n"
+                + "<code>"
+                + queue.WEEK.replace("|", " ")
+                + "</code>\n\n"
                 "Уже назначенные даты сохранятся.",
             )
         if action in ("pause", "resume"):
@@ -356,6 +428,24 @@ def click(chat, value, mid):
             or draft["ca"] != cfg["ca"]
         ):
             return screen(chat, mid, "Эта кнопка устарела. Используй последнее сообщение или /youtube.")
+        if re.fullmatch("desc[0-9]", action):
+            i = int(action[-1])
+            n = len(draft["items"])
+            if i >= n:
+                return
+            item = draft["items"][i]
+            nav = []
+            if i:
+                nav.append(button("‹ Назад", f"desc{i - 1}:{arg}"))
+            if i + 1 < n:
+                nav.append(button("Далее ›", f"desc{i + 1}:{arg}"))
+            return screen(
+                chat,
+                mid,
+                f"<b>Описание · {i + 1} из {n}</b>\n{escape(item['title'])}\n\n"
+                + visible(item["description"]),
+                ([nav] if nav else []) + [[button("‹ К расписанию", "review:" + arg)]],
+            )
         if action == "undo":
             draft["items"].pop()
             draft.pop("times", None)
