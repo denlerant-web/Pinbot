@@ -579,7 +579,7 @@ def _callback(q):
         voice.cancel(chat)
         return shorts.click(chat,value,q.get("message",{}).get("message_id"))
     shorts.clear(chat)
-    if _waiting.get(chat)=="yt_slots":_waiting.pop(chat,None)
+    if _waiting.get(chat) in ("yt_slots","yt_description"):_waiting.pop(chat,None)
     if action == "helpdesk" and support.scope(chat):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
@@ -696,7 +696,7 @@ def _register_commands(chat=None):
 def _command(chat, text, message_id=None, *, keep_input=False):
     if not keep_input:
         shorts.clear(chat)
-        if _waiting.get(chat)=="yt_slots":_waiting.pop(chat,None)
+        if _waiting.get(chat) in ("yt_slots","yt_description"):_waiting.pop(chat,None)
     if text in (crm.REPORT, "/summary"):
         return crm.summary(chat)
     if not keep_input:
@@ -922,6 +922,8 @@ def handle(update: dict) -> None:
         _waiting.pop(chat, None)
         _pending.pop(chat, None)
         return _video_prompt(vid, msg, chat,notice)
+    if _waiting.get(chat)=="yt_description" and text and not text.startswith("/") and not msg.get("business_connection_id") and not msg.get("sender_business_bot"):
+        return shorts.save_description(chat,text)
     if text and voice.text_reminder(chat, msg):
         return
     if text.startswith("/") and crm.handle_link(chat,text):
@@ -937,6 +939,8 @@ def handle(update: dict) -> None:
         return
     if _waiting.get(chat)=="yt_slots":
         return shorts.slots(chat,text)
+    if _waiting.get(chat)=="yt_description":
+        return
     if memory.receive(chat,msg):
         return
     if chat in _waiting:

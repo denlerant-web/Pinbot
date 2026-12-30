@@ -13,10 +13,24 @@ from . import crm, db, soul_video
 from . import youtube_api as yt
 from .settings import dry_run
 
-SCHEMA = """
+WEEK = "20:00|19:00|20:00|19:00|18:00|19:00|19:00"
+DAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+DEFAULT_DESCRIPTION = """Как повторить в SOUL? 👇🏽
+
+1️⃣ Открой @soulneuro_ai в Telegram.
+2️⃣ Запусти мини-приложение.
+3️⃣ Выбери эффект и загрузи своё фото.
+
+✅ Сохрани результат!
+
+#Shorts #SOUL #нейросети #ИИ"""
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS yt_settings(
     owner TEXT PRIMARY KEY, uid TEXT, ca TEXT, channel TEXT, name TEXT, paused INT DEFAULT 0,
-    slots TEXT NOT NULL DEFAULT '12:00', pending_uid TEXT);
+    slots TEXT NOT NULL DEFAULT '{WEEK}', pending_uid TEXT);
+CREATE TABLE IF NOT EXISTS yt_templates(
+    owner TEXT, channel TEXT, description TEXT NOT NULL, PRIMARY KEY(owner, channel));
 CREATE TABLE IF NOT EXISTS yt_jobs(
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, channel TEXT NOT NULL, file_id TEXT, file_key TEXT,
     title TEXT, description TEXT, privacy TEXT, due INTEGER, state TEXT NOT NULL DEFAULT 'queued',
@@ -46,6 +60,11 @@ ERRORS = {
 def database():
     with closing(db.conn()) as c:
         c.executescript(SCHEMA)
+        # Older installations store space-separated daily slots. Keep OAuth, pause
+        # state and jobs intact. A pipe-delimited schedule always runs Mon to Sun.
+        if c.execute("SELECT 1 FROM yt_settings WHERE instr(slots,'|')=0 LIMIT 1").fetchone():
+            with c:
+                c.execute("UPDATE yt_settings SET slots=? WHERE instr(slots,'|')=0", (WEEK,))
         with c:
             yield c
 
@@ -56,8 +75,17 @@ def get(c, owner):
 
 def settings(owner):
     with database() as c:
-        c.execute("INSERT OR IGNORE INTO yt_settings(owner) VALUES(?)", (owner,))
-        return get(c, owner)
+        c.execute("INSERT OR IGNORE INTO yt_settings(owner,slots) VALUES(?,?)", (owner, WEEK))
+        cfg = get(c, owner)
+        template = c.execute(
+            "SELECT description FROM yt_templates WHERE owner=? AND channel=?", (owner, cfg["channel"])
+        ).fetchone()
+        cfg["template"] = template[0] if template else DEFAULT_DESCRIPTION
+        return cfg
+
+
+def week_text(slots):
+    return "  ·  ".join(f"{day} {clock}" for day, clock in zip(DAYS, slots.split("|"), strict=True))
 
 
 def bind(owner, link):
@@ -86,26 +114,25 @@ def stamp(ts):
 
 
 def plan(c, config, n, now):
-    if not config["slots"].strip():
+    week = config["slots"].split("|")
+    if len(week) != 7:
         raise yt.Issue("changed")
     day = dt.datetime.fromtimestamp(now, crm.ZONE).date()
     used = {
-        r[0]
+        dt.datetime.fromtimestamp(r[0], crm.ZONE).date()
         for r in c.execute(
-            """SELECT due FROM yt_jobs WHERE owner=? AND channel=?
-            AND state NOT IN ('cancelled','failed') AND due>=?""",
-            (config["owner"], config["channel"], now),
+            """SELECT CASE WHEN state IN ('done','uncertain') THEN changed ELSE due END
+               FROM yt_jobs WHERE owner=? AND channel=?
+               AND state NOT IN ('cancelled','failed') AND (due>=? OR changed>=?)""",
+            (config["owner"], config["channel"], crm.stamp(day, 0), crm.stamp(day, 0)),
         )
     }
     result = []
     while len(result) < n:
-        for clock in config["slots"].split():
-            h, m = map(int, clock.split(":"))
-            ts = crm.stamp(day, h, m)
-            if ts >= now + 60 and ts not in used:
-                result.append(ts)
-                if len(result) == n:
-                    break
+        h, m = map(int, week[day.weekday()].split(":"))
+        ts = crm.stamp(day, h, m)
+        if ts >= now + 60 and day not in used:
+            result.append(ts)
         day += dt.timedelta(days=1)
     return result
 
@@ -165,7 +192,9 @@ def status(owner):
     return {
         "connected": bool(row and row["channel"]),
         "paused": bool(row and row["paused"]),
-        "schedule": row["slots"] if row else "12:00",
+        "schedule": week_text(row["slots"] if row else WEEK),
+        "daily_limit": 1,
+        "auto_description": True,
         "counts": counts,
         "error": last[0] if last else None,
     }
@@ -202,7 +231,13 @@ def _claim(owner, now):
         ).fetchall()
         if not rows:
             return None
-        if rows[0]["due"] < now - 900 or len(rows) > 1:
+        midnight = crm.stamp(dt.datetime.fromtimestamp(now, crm.ZONE).date(), 0)
+        already_sent = c.execute(
+            """SELECT 1 FROM yt_jobs WHERE owner=? AND channel=?
+            AND state IN ('done','uncertain','preparing','sending') AND changed>=? LIMIT 1""",
+            (owner, cfg["channel"], midnight),
+        ).fetchone()
+        if rows[0]["due"] < max(midnight, now - 900) or len(rows) > 1 or already_sent:
             times = plan(c, cfg, len(rows), now)
             c.executemany(
                 "UPDATE yt_jobs SET due=? WHERE id=?", [(t, j["id"]) for t, j in zip(times, rows)]
