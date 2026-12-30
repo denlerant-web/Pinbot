@@ -16,6 +16,7 @@ import time
 import httpx
 
 from . import db, crm, support, voice, soul_video, video_upload, memory, radar
+from . import shorts, shorts_queue
 from .settings import dry_run, env, load_config
 
 log = logging.getLogger("pinbot.tg")
@@ -45,13 +46,13 @@ def mini_button(text, tab=""):
     return {"text": text, "web_app": {"url": url + ("?tab=" + tab if tab else "")}}
 
 
-def _main_rows():
+def _main_rows(chat=None):
     return [[{"text": B_PIN, "callback_data":"ui:pinterest"},
              {"text": B_PARTNERS, "callback_data":"crm:home"}],
             [{"text": B_TRENDS, "callback_data":"ui:trends"}, mini_button(B_APP)],
             [{"text":"☀️ Мой день", "callback_data":"day:show"},memory.button("🧠 Второй мозг","home")],
             [{"text":"🔎 Конкуренты","callback_data":"radar:home"},{"text":"💬 Поддержка", "callback_data":"helpdesk:menu"}],
-            [main_button()]]
+            [shorts.button("▶️ YouTube Shorts","home"),main_button()] if not chat or chat==owner() else [main_button()]]
 
 
 def _keyboard(chat):
@@ -92,7 +93,7 @@ def _home(chat, message_id=None):
             f"📌  <b>Pinterest</b>\nПинов сегодня  •  {pins}\n\n"
             f"👥  <b>Партнёры</b>\nКонтактов  •  {people}     Задач на сегодня  •  {due}\n\n"
             f"🔥  <b>Тренды</b>\nВидео в подборке  •  {clips}\n\n"
-            "<i>Все команды — /help</i>", _main_rows(), parse_mode="HTML")
+            "<i>Все команды — /help</i>", _main_rows(chat), parse_mode="HTML")
 
 
 def _pin_back():
@@ -511,7 +512,7 @@ def _publish_video(file_id: str, name: str, caption: str, chat: str, accounts: l
 
 def diagnostics() -> dict:
     chat = owner()
-    return {"menu_version": 5, "mini_menu": db.get_state("tg_app_menu"),
+    return {"menu_version": 5, "mini_menu": db.get_state("tg_app_menu"), "shorts":shorts_queue.status(chat),
             "radar":radar.status(chat), "morning":"10:00 Europe/Moscow", "notebook":True,
             "profile_app": db.get_state("tg_profile_app"), "mini_crm": True,
             "secondary_enabled": bool(workspace(SECONDARY_ID)), "business": support.diagnostics(), "voice": voice.diagnostics(), "soul": soul_video.diagnostics(), "video_upload": True,
@@ -568,6 +569,17 @@ def _callback(q):
     if not chat or origin.get("type") != "private" or str(origin.get("id")) != chat:
         return
     action, _, value = q.get("data", "").partition(":")
+    if action=="yt":
+        if chat!=owner():return
+        crm.clear(chat)
+        _waiting.pop(chat,None)
+        _pending.pop(chat,None)
+        video_upload.clear(chat)
+        soul_video.clear(chat)
+        voice.cancel(chat)
+        return shorts.click(chat,value,q.get("message",{}).get("message_id"))
+    shorts.clear(chat)
+    if _waiting.get(chat)=="yt_slots":_waiting.pop(chat,None)
     if action == "helpdesk" and support.scope(chat):
         return support.click(chat, value, q.get("message", {}).get("message_id"))
     if not workspace(chat):
@@ -662,6 +674,7 @@ def _register_commands(chat=None):
                 "voice":"Голосовые команды", "reminders":"Личные напоминания",
                 "help":"Команды и примеры", "cancel":"Отменить ввод"}
     if chat == owner():
+        commands["youtube"]="YouTube Shorts · очередь и расписание"
         commands["codex"]="Подключить Codex для рилсов"
         commands["gemini"]="Подключить Gemini для рилсов"
     state = "tg_crm_commands" if chat == owner() else "tg_secondary_commands"
@@ -681,6 +694,9 @@ def _register_commands(chat=None):
 
 
 def _command(chat, text, message_id=None, *, keep_input=False):
+    if not keep_input:
+        shorts.clear(chat)
+        if _waiting.get(chat)=="yt_slots":_waiting.pop(chat,None)
     if text in (crm.REPORT, "/summary"):
         return crm.summary(chat)
     if not keep_input:
@@ -701,6 +717,8 @@ def _command(chat, text, message_id=None, *, keep_input=False):
                 return crm.summary(chat,full=True,mid=message_id)
             if cmd=="watch":
                 return radar.show(chat,"add:"+arg if arg else "home",message_id)
+            if cmd in ("youtube","shorts") and chat==owner():
+                return shorts.home(chat,message_id)
             if cmd=="brain":
                 return memory.home(chat,message_id)
             if cmd=="save":
@@ -779,6 +797,7 @@ def _command(chat, text, message_id=None, *, keep_input=False):
                 "<b>Мой день · 10:00 мск</b>\n/morning  Общая сводка\n"
                 "/brain  Второй мозг     /save  Записать\n/recall  Поиск по словам\n"
                 "/watch  Конкуренты     /watch @channel  Добавить канал\n\n"
+                "/youtube  YouTube Shorts · для владельца\n\n"
                 "<b>Голос</b>\n/voice  Примеры     /reminders  Личные напоминания\n\n"
                 "<b>Поддержка</b>\n/support  Обращения и ответы\n\n"
                 "<b>Партнёры</b>\n/partners  Контакты     /find  Найти\n"
@@ -890,6 +909,8 @@ def handle(update: dict) -> None:
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
                                .startswith("video/") else None)
     if vid:
+        if shorts.receive(chat,vid,msg):
+            return
         if video_upload.receive(chat,vid,msg):
             return
         notice=""
@@ -912,7 +933,10 @@ def handle(update: dict) -> None:
         return _command(chat, text)
     # An explicit partner handle takes precedence over every unfinished form.
     if text and crm.quick(chat, text):
+        shorts.clear(chat)
         return
+    if _waiting.get(chat)=="yt_slots":
+        return shorts.slots(chat,text)
     if memory.receive(chat,msg):
         return
     if chat in _waiting:
