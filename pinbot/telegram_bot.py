@@ -719,6 +719,8 @@ def _command(chat, text, message_id=None, *, keep_input=False):
                 return radar.show(chat,"add:"+arg if arg else "home",message_id)
             if cmd in ("youtube","shorts") and chat==owner():
                 return shorts.home(chat,message_id)
+            if cmd=="soul10" and chat==owner() and not keep_input:
+                return shorts.start_batch(chat,message_id,arg)
             if cmd=="brain":
                 return memory.home(chat,message_id)
             if cmd=="save":
@@ -906,6 +908,17 @@ def handle(update: dict) -> None:
         _register_commands(chat)
         _register_app(chat)
     db.set_state("tg_last_message", time.strftime("%H:%M:%S UTC: owner", time.gmtime()))
+    if chat==current and not msg.get("business_connection_id") and not msg.get("sender_business_bot"):
+        if text.startswith("/start yt10_"):
+            return _command(chat,"/soul10 "+text.removeprefix("/start yt10_"))
+        if text=="+" and msg.get("reply_to_message") and chat in shorts._drafts:
+            original=msg["reply_to_message"]
+            if (str(original.get("from",{}).get("id"))==chat
+                    and str(original.get("chat",{}).get("id"))==chat
+                    and not original.get("business_connection_id") and not original.get("sender_business_bot")):
+                previous=original.get("video") or original.get("document")
+                if previous and shorts.receive(chat,previous,original):
+                    return
     vid = msg.get("video") or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", ""))
                                .startswith("video/") else None)
     if vid:

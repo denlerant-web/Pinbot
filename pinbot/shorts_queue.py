@@ -2,6 +2,7 @@
 
 import datetime as dt
 import hashlib
+import json
 import secrets
 import tempfile
 import time
@@ -31,6 +32,9 @@ CREATE TABLE IF NOT EXISTS yt_settings(
     slots TEXT NOT NULL DEFAULT '{WEEK}', pending_uid TEXT);
 CREATE TABLE IF NOT EXISTS yt_templates(
     owner TEXT, channel TEXT, description TEXT NOT NULL, PRIMARY KEY(owner, channel));
+CREATE TABLE IF NOT EXISTS yt_drafts(
+    owner TEXT, channel TEXT, mode TEXT, expires INTEGER NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(owner,channel,mode));
 CREATE TABLE IF NOT EXISTS yt_jobs(
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, channel TEXT NOT NULL, file_id TEXT, file_key TEXT,
     title TEXT, description TEXT, privacy TEXT, due INTEGER, state TEXT NOT NULL DEFAULT 'queued',
@@ -137,11 +141,47 @@ def plan(c, config, n, now):
     return result
 
 
+def save_draft(owner, draft):
+    with database() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO yt_drafts(owner,channel,mode,expires,payload) VALUES(?,?,?,?,?)",
+            (
+                owner,
+                draft["channel"],
+                draft["mode"],
+                draft["expires"],
+                json.dumps(draft, ensure_ascii=False),
+            ),
+        )
+
+
+def load_draft(owner, cfg, mode):
+    with database() as c:
+        row = c.execute(
+            "SELECT payload FROM yt_drafts WHERE owner=? AND channel=? AND mode=? AND expires>?",
+            (owner, cfg["channel"], mode, time.time()),
+        ).fetchone()
+    if row:
+        data = json.loads(row[0])
+        if data["ca"] == cfg["ca"] and data["channel"] == cfg["channel"]:
+            return data
+    return None
+
+
 def enqueue(owner, draft):
     now = int(time.time())
     with database() as c:
         c.execute("BEGIN IMMEDIATE")
         cfg = get(c, owner)
+        if draft.get("mode") == "series" and len(draft["items"]) != 10:
+            raise yt.Issue("changed")
+        if draft.get("mode"):
+            saved = c.execute(
+                "SELECT payload FROM yt_drafts WHERE owner=? AND channel=? AND mode=? AND expires>?",
+                (owner, cfg["channel"], draft["mode"], now),
+            ).fetchone()
+            if not saved or json.loads(saved[0]) != draft:
+                raise yt.Issue("changed")
         if (
             not cfg["channel"]
             or cfg["channel"] != draft["channel"]
@@ -176,6 +216,10 @@ def enqueue(owner, draft):
                     now,
                 ),
             )
+        c.execute(
+            "DELETE FROM yt_drafts WHERE owner=? AND channel=? AND mode=?",
+            (owner, cfg["channel"], draft.get("mode", "normal")),
+        )
 
 
 def status(owner):
@@ -183,6 +227,20 @@ def status(owner):
         return {}
     with database() as c:
         row = c.execute("SELECT channel,paused,slots FROM yt_settings WHERE owner=?", (owner,)).fetchone()
+        drafts = {
+            d[0]: len(json.loads(d[1])["items"])
+            for d in c.execute(
+                "SELECT mode,payload FROM yt_drafts WHERE owner=? AND channel=? AND expires>?",
+                (owner, row["channel"] if row else None, time.time()),
+            )
+        }
+        upcoming = [
+            stamp(r[0])
+            for r in c.execute(
+                "SELECT due FROM yt_jobs WHERE owner=? AND channel=? AND state='queued' ORDER BY due LIMIT 10",
+                (owner, row["channel"] if row else None),
+            )
+        ]
         counts = dict(
             c.execute("SELECT state,count(*) FROM yt_jobs WHERE owner=? GROUP BY state", (owner,))
         )
@@ -195,6 +253,8 @@ def status(owner):
         "schedule": week_text(row["slots"] if row else WEEK),
         "daily_limit": 1,
         "auto_description": True,
+        "drafts": drafts,
+        "next_msk": upcoming,
         "counts": counts,
         "error": last[0] if last else None,
     }
@@ -203,6 +263,7 @@ def status(owner):
 def _claim(owner, now):
     with database() as c:
         c.execute("BEGIN IMMEDIATE")
+        c.execute("DELETE FROM yt_drafts WHERE expires<=?", (now,))
         cfg = c.execute(
             "SELECT * FROM yt_settings WHERE owner=? AND channel IS NOT NULL", (owner,)
         ).fetchone()
