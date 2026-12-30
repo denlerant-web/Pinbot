@@ -439,3 +439,83 @@ def test_description_editor_and_batch_preview(bot):
         "Переходи в @soulneuro_ai & пробуй #SHORTS",
         "Свой текст\n\n#Shorts",
     ]
+
+
+def demo_batch(monkeypatch):
+    pairs = [[f"Заголовок {i}", f"Текст {i} 🤍 #shorts"] for i in range(1, 11)]
+    monkeypatch.setattr(
+        shorts.shorts_series, "open_series", lambda code: pairs if code == "test" else None
+    )
+    return pairs
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_private_series(bot, monkeypatch, reply):
+    bind()
+    pairs = demo_batch(monkeypatch)
+    say("/start yt10_test", uid=int(tg.SECONDARY_ID))
+    assert not shorts._drafts
+    say("/start yt10_test")
+    assert pairs[0][0] in bot[-1]["text"]
+    for i in range(10):
+        vid = dict(MEDIA, file_id=f"file-{i}", file_unique_id=f"unique-{i}")
+        if reply:
+            say("+", reply_to_message={"from": {"id": 42}, "chat": {"id": 42}, "video": vid})
+        else:
+            say(video=vid, forward_origin={"type": "user"}, caption="Unrelated caption")
+        assert queue.status("42")["drafts"] == {"series": i + 1}
+        if i == 3:
+            shorts.clear("42")
+            say("/soul10")
+            assert pairs[4][0] in bot[-1]["text"]
+            say(video=vid)
+            assert "уже" in bot[-1]["text"]
+    assert pairs[-1][0] in bot[-1]["text"] and not rows()
+    click(key(bot, "desc0"))
+    for i in range(1, 10):
+        click(key(bot, f"desc{i}"))
+        assert pairs[i][1] in bot[-1]["text"]
+    click(key(bot, "review"))
+    click(key(bot, "public"))
+    click(key(bot, "confirm"))
+    assert [r["privacy"] for r in rows()] == ["public"] * 10
+    assert [[r["title"], r["description"]] for r in rows()] == pairs
+    assert [r["file_id"] for r in rows()] == [f"file-{i}" for i in range(10)]
+    assert len(queue.status("42")["next_msk"]) == 10 and not queue.status("42")["drafts"]
+    assert not yt.upload.called
+
+
+def test_series_boundaries(bot, monkeypatch):
+    bind()
+    say("/start yt10_" + "A" * 43)
+    assert not shorts._drafts
+    demo_batch(monkeypatch)
+    say("/start yt10_test")
+    say("+", reply_to_message={"from": {"id": 66}, "chat": {"id": 42}, "video": MEDIA})
+    assert not shorts._drafts["42"]["items"]
+    say(video=MEDIA)
+    draft = shorts._drafts["42"]
+    click("confirm:" + draft["nonce"])
+    assert not rows()
+    say("/youtube")
+    click("new")
+    assert not shorts._drafts["42"]["items"]
+    say("/soul10")
+    assert len(shorts._drafts["42"]["items"]) == 1
+    with queue.database() as c:
+        c.execute("UPDATE yt_drafts SET expires=0")
+    shorts.clear("42")
+    say("/soul10")
+    assert not shorts._drafts and not rows()
+
+
+def test_normal_reopen(bot):
+    bind()
+    click("new")
+    say(video=MEDIA, caption="Текст")
+    old = key(bot, "review")
+    shorts.clear("42")
+    click("new")
+    assert len(shorts._drafts["42"]["items"]) == 1
+    click(old)
+    assert "устарела" in bot[-1]["text"]

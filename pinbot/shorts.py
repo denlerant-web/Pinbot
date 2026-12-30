@@ -7,6 +7,7 @@ import time
 from html import escape
 
 from . import shorts_queue as queue
+from . import shorts_series
 from . import youtube_api as yt
 
 _drafts = {}
@@ -29,6 +30,68 @@ def button(label, action):
 
 def clear(chat):
     _drafts.pop(chat, None)
+
+
+def remember(chat, draft):
+    draft["expires"] = int(time.time()) + 7 * 86400
+    queue.save_draft(chat, draft)
+    _drafts[chat] = draft
+
+
+def start_batch(chat, mid=None, token=None, mode="series"):
+    from . import telegram_bot as tg
+
+    if chat != tg.owner():
+        return
+    cfg = queue.settings(chat)
+    if not cfg["channel"]:
+        return home(chat, mid)
+    draft = queue.load_draft(chat, cfg, mode)
+    if draft is None:
+        pairs = None
+        if mode == "series":
+            pairs = shorts_series.open_series(token or "")
+            if not pairs:
+                return screen(chat, mid, "Открой личную ссылку на подборку из чата с ChatGPT.")
+        draft = {
+            "mode": mode,
+            "channel": cfg["channel"],
+            "ca": cfg["ca"],
+            "items": [],
+            "privacy": "private",
+            "template": cfg["template"],
+            "series": pairs,
+        }
+    draft["nonce"] = secrets.token_hex(6)
+    draft.pop("times", None)
+    remember(chat, draft)
+    n = len(draft["items"])
+    if n == 10:
+        return review(chat, mid, cfg, draft)
+    if mode == "series":
+        return collect(
+            chat,
+            draft,
+            label(cfg) + "\n\n<b>Подборка SOUL · 10 описаний</b>\n"
+            f"Получено видео · {n} из 10\n\n"
+            "Перешли оставшиеся видео в порядке списка без подписей. Можно выделить несколько сразу. "
+            "Или ответь знаком + на каждое старое видео в этом чате.\n\n"
+            f"<b>Сейчас №{n + 1}</b> · {escape(draft['series'][n][0])}\n\n"
+            "<i>После десятого файла покажу даты и описания. Продолжить в течение 7 дней — /soul10.</i>",
+            mid,
+        )
+    if n:
+        return collect(chat, draft, mid=mid)
+    return screen(
+        chat,
+        mid,
+        label(cfg) + "\n\nПришли до 10 видео по одному или альбомом. "
+        "Вертикальные или квадратные MP4 до 3 минут и 20 МБ каждый.\n\n"
+        "<b>Подпись к видео</b>\nПервая строка до 100 символов — название, остальные — описание. "
+        "Если первая строка длиннее, сохраню всю подпись в описании. "
+        "Без названия возьму имя файла или «SOUL · Shorts». Если описания нет, подставлю шаблон.\n\n"
+        "<i>Черновик хранится 7 дней. Подтверди расписание перед отправкой.</i>",
+    )
 
 
 def screen(chat, mid, text, rows=None):
@@ -57,7 +120,8 @@ def home(chat, mid=None, notice=""):
     cfg = queue.settings(chat)
     rows = []
     if cfg["channel"]:
-        counts = queue.status(chat)["counts"]
+        details = queue.status(chat)
+        counts = details["counts"]
         status = "На паузе" if cfg["paused"] else "По расписанию"
         if queue.dry_run():
             status = "Тестовый режим · отправка отключена"
@@ -67,7 +131,12 @@ def home(chat, mid=None, notice=""):
             "<i>Если под видео нет описания, добавлю текст из шаблона.</i>"
         )
         rows = [
-            [button("＋ Добавить видео", "new")],
+            [
+                button(
+                    "Продолжить загрузку" if details["drafts"].get("normal") else "＋ Добавить видео",
+                    "new",
+                )
+            ],
             [button("Очередь", "jobs:0"), button("Расписание", "slots")],
             [button("Описание Shorts", "description")],
             [
@@ -75,6 +144,8 @@ def home(chat, mid=None, notice=""):
                 button("Сменить канал", "auth"),
             ],
         ]
+        if "series" in details["drafts"]:
+            rows.insert(0, [button(f"Подборка SOUL · {details['drafts']['series']} из 10", "series")])
     else:
         text = (
             "Подключи Google-аккаунт и выбери канал для коротких видео. "
@@ -200,7 +271,7 @@ def slots(chat, text):
     home(chat, notice="✓ Расписание для новых видео сохранено.")
 
 
-def collect(chat, draft, notice=""):
+def collect(chat, draft, notice="", mid=None):
     n = len(draft["items"])
     rows = (
         [
@@ -212,7 +283,13 @@ def collect(chat, draft, notice=""):
         if n
         else []
     )
-    screen(chat, None, notice or f"Добавлено видео · {n} из 10", rows + [[button("Отмена", "home")]])
+    if draft["mode"] == "series" and 0 < n < 10:
+        rows = [[button("Убрать последний", "undo:" + draft["nonce"])]]
+        if not notice:
+            notice = f"✓ Видео {n} из 10 · {escape(draft['series'][n - 1][0])}\n\nДалее №{n + 1} · {escape(draft['series'][n][0])}"
+    screen(
+        chat, mid, notice or f"Добавлено видео · {n} из 10", rows + [[button("Сохранить и выйти", "home")]]
+    )
 
 
 def receive(chat, vid, msg):
@@ -260,9 +337,15 @@ def receive(chat, vid, msg):
     if len(first) > 100:
         # A long caption is already a description. Keep the whole text in it.
         description = describe(caption)
+    if draft["mode"] == "series":
+        title, description = draft["series"][len(draft["items"])]
     draft["items"].append({"key": key, "file": vid["file_id"], "title": title, "description": description})
     draft.pop("times", None)
     draft["nonce"] = secrets.token_hex(6)
+    remember(chat, draft)
+    if draft["mode"] == "series" and len(draft["items"]) == 10:
+        review(chat, None, queue.settings(chat), draft)
+        return True
     collect(chat, draft)
     return True
 
@@ -272,10 +355,11 @@ def review(chat, mid, cfg, draft):
         draft["times"] = queue.plan(c, cfg, len(draft["items"]), int(time.time()))
     nonce = secrets.token_hex(6)
     draft.update(nonce=nonce, slots=cfg["slots"])
+    remember(chat, draft)
     privacy = yt.PRIVACY[draft["privacy"]]
     lines = [label(cfg), f"Видимость · <b>{privacy}</b>", "", "<b>Один ролик в день · мск</b>"]
-    for when, item in zip(draft["times"], draft["items"]):
-        lines.append(f"{queue.stamp(when)}  —  {escape(item['title'], quote=False)}")
+    for i, (when, item) in enumerate(zip(draft["times"], draft["items"]), 1):
+        lines.append(f"{i}. {queue.stamp(when)}  —  {escape(item['title'], quote=False)}")
     if cfg["paused"]:
         lines.append("\n⏸ Канал на паузе")
     descriptions = {item["description"] for item in draft["items"]}
@@ -293,7 +377,7 @@ def review(chat, mid, cfg, draft):
         ],
         [button("Проверить описания", "desc0:" + nonce)],
         [button("В очередь · " + privacy, "confirm:" + nonce)],
-        [button("Убрать последний", "undo:" + nonce), button("Отмена", "home")],
+        [button("Убрать последний", "undo:" + nonce), button("Сохранить и выйти", "home")],
     ]
     text = "\n".join(lines)
     if len(text) > 3800:
@@ -354,26 +438,8 @@ def click(chat, value, mid):
             return home(chat, mid, "✓ Канал подключён.")
         if not cfg["channel"] or action == "home":
             return home(chat, mid)
-        if action == "new":
-            _drafts[chat] = {
-                "channel": cfg["channel"],
-                "ca": cfg["ca"],
-                "items": [],
-                "privacy": "private",
-                "template": cfg["template"],
-                "expires": time.time() + 1800,
-                "nonce": secrets.token_hex(6),
-            }
-            return screen(
-                chat,
-                mid,
-                label(cfg) + "\n\nПришли до 10 видео по одному или альбомом. "
-                "Вертикальные или квадратные MP4 до 3 минут и 20 МБ каждый.\n\n"
-                "<b>Подпись к видео</b>\nПервая строка до 100 символов — название, остальные — описание. "
-                "Если первая строка длиннее, сохраню всю подпись в описании. "
-                "Без названия возьму имя файла или «SOUL · Shorts». Если описания нет, подставлю шаблон.\n\n"
-                "<i>Черновик хранится 30 минут. Подтверди расписание перед отправкой.</i>",
-            )
+        if action in ("new", "series"):
+            return start_batch(chat, mid, mode="normal" if action == "new" else "series")
         if action == "description":
             return screen(
                 chat,
@@ -450,6 +516,9 @@ def click(chat, value, mid):
             draft["items"].pop()
             draft.pop("times", None)
             draft["nonce"] = secrets.token_hex(6)
+            remember(chat, draft)
+            return collect(chat, draft)
+        if draft["mode"] == "series" and len(draft["items"]) != 10:
             return collect(chat, draft)
         if action in yt.PRIVACY:
             draft["privacy"] = action
