@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from html import escape
 from pathlib import Path
 
-from . import crm, db, soul_video
+from . import crm, db, shorts_diagnostics, soul_video
 from . import youtube_api as yt
 from .settings import dry_run
 
@@ -64,6 +64,7 @@ ERRORS = {
 def database():
     with closing(db.conn()) as c:
         c.executescript(SCHEMA)
+        c.execute(shorts_diagnostics.SCHEMA)
         # Older installations store space-separated daily slots. Keep OAuth, pause
         # state and jobs intact. A pipe-delimited schedule always runs Mon to Sun.
         if c.execute("SELECT 1 FROM yt_settings WHERE instr(slots,'|')=0 LIMIT 1").fetchone():
@@ -247,6 +248,11 @@ def status(owner):
         last = c.execute(
             "SELECT reason FROM yt_jobs WHERE owner=? ORDER BY changed DESC,rowid DESC LIMIT 1", (owner,)
         ).fetchone()
+        report = c.execute(
+            """SELECT summary FROM yt_diagnosis d JOIN yt_jobs j ON j.id=d.job
+               WHERE d.owner=? AND j.owner=d.owner AND j.channel=? AND d.checked>=?""",
+            (owner, row["channel"] if row else None, time.time() - 7 * 86400),
+        ).fetchone()
     return {
         "connected": bool(row and row["channel"]),
         "paused": bool(row and row["paused"]),
@@ -257,6 +263,7 @@ def status(owner):
         "next_msk": upcoming,
         "counts": counts,
         "error": last[0] if last else None,
+        "diagnosis": json.loads(report[0]) if report else None,
     }
 
 

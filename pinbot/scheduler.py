@@ -129,7 +129,10 @@ def build() -> BackgroundScheduler:
             log.exception("video queue failed")
             db.set_state("video_queue_error", f"{type(e).__name__}: {str(e)[:250]}")
 
-    from . import shorts_queue
+    from . import shorts_queue, shorts_diagnostics
+    s.add_job(shorts_diagnostics.check, "date", id="youtube_diagnostics",
+              run_date=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=8),
+              misfire_grace_time=120)
     s.add_job(shorts_queue.tick, IntervalTrigger(seconds=30), id="youtube_shorts",
               max_instances=1, coalesce=True, misfire_grace_time=60)
     s.add_job(_video_queue, IntervalTrigger(minutes=2), id="video_queue", max_instances=1, coalesce=True)
