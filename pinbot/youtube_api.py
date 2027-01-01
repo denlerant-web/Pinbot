@@ -18,13 +18,13 @@ class Issue(Exception):
     """Fixed local reason, never an upstream body."""
 
 
-def client():
+def client(*, timeout=150.0):
     if not cp.project_key():
         raise Issue("project")
     from composio import Composio
 
     return Composio(
-        api_key=cp.project_key(), toolkit_versions={"youtube": "latest"}, max_retries=0, timeout=150.0
+        api_key=cp.project_key(), toolkit_versions={"youtube": "latest"}, max_retries=0, timeout=timeout
     )
 
 
@@ -70,7 +70,12 @@ def execute(api, connection, slug, args):
         dangerously_skip_version_check=True,
     )
     if not result.get("successful"):
-        raise Issue("provider")
+        problem = Issue("provider")
+        if slug == "YOUTUBE_LIST_CHANNELS":
+            from .shorts_diagnostics import classify
+
+            problem.diagnosis = classify([result.get("error"), result.get("data")])
+        raise problem
     return unpack(result.get("data"))
 
 
